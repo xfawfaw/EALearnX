@@ -216,7 +216,7 @@ class TelegramController:
     def _meter_bar(ratio: float, width: int = 8) -> str:
         clamped = max(0.0, min(1.0, ratio))
         filled = int(round(clamped * width))
-        return ("▰" * filled) + ("▱" * (width - filled))
+        return ("▓" * filled) + ("░" * (width - filled))
 
     @staticmethod
     def _bias_badge(bias: str) -> str:
@@ -228,18 +228,19 @@ class TelegramController:
 
     def _format_status(self, state: EaState | None) -> str:
         session = evaluate_session()
-        kz_tag = "▪ KILLZONE" if session.in_killzone else f"▫ {html.escape(session.session_name)}"
+        kz_tag = "◉ KILLZONE" if session.in_killzone else f"○ {html.escape(session.session_name)}"
         filter_tag = "KillZone" if self.settings.require_killzone else "24/5"
         mode_icon = {"auto": "■ AUTO", "confirm": "◇ CONFIRM", "pause": "▫ PAUSE"}.get(
             self.runtime.mode, self.runtime.mode.upper()
         )
         if state is None:
             return (
-                "<b>■ EA-LEARNINGX STATUS</b>\n"
-                "──────────────────\n"
+                "<code>┌──────────────────────────┐</code>\n"
+                "<code>│</code>  <b>EA-LEARNINGX · STATUS</b>   <code>│</code>\n"
+                "<code>└──────────────────────────┘</code>\n"
                 f"<b>MODE</b>     <code>{mode_icon}</code> · <code>{filter_tag}</code>\n"
                 f"<b>SESSION</b>  <code>{kz_tag}</code>\n\n"
-                "<i>MT5 offline. Open Exness MT5 &amp; attach EA_LearningX_Gold.</i>"
+                "<blockquote><i>MT5 offline. Open Exness MT5 &amp; attach EA_LearningX_Gold.</i></blockquote>"
             )
 
         age = int(time.time()) - state.updated_at_unix
@@ -250,48 +251,47 @@ class TelegramController:
             flags.append("× DAILY_HALT")
         if state.hmr_blackout:
             flags.append("× HMR_BLACKOUT")
-        flag_str = " · ".join(flags) if flags else "■ ACTIVE"
-        stale_warn = "  <i>(MT5 stale)</i>" if age > 60 else ""
+        flag_str = " · ".join(flags) if flags else "◉ ACTIVE"
+        stale_warn = "  <i>(stale)</i>" if age > 60 else ""
         pnl_dir = "▲" if state.daily_pnl_usd >= 0 else "▼"
         ccy = self._resolve_account_currency(state)
 
         lines = [
-            f"<b>■ EA-LEARNINGX</b>  <code>{html.escape(state.symbol)}</code>",
-            "──────────────────",
-            f"<b>MODE</b>     <code>{mode_icon}</code>  |  <b>EA</b> <code>{flag_str}</code>",
-            f"<b>SYNC</b>     <code>{age}s ago</code>{stale_warn}",
-            f"<b>SESSION</b>  <code>{kz_tag}</code> <i>({filter_tag})</i>",
+            "<code>┌──────────────────────────┐</code>",
+            f"<code>│</code> <b>LIVE STATUS</b> · <code>{html.escape(state.symbol):<10}</code> <code>│</code>",
+            "<code>└──────────────────────────┘</code>",
+            f"<b>MODE</b>     <code>{mode_icon}</code>  │  <code>{flag_str}</code>",
+            f"<b>SYNC</b>     <code>{age}s ago</code>{stale_warn}  │  <code>{kz_tag}</code>",
             "",
-            f"<b>PRICE</b>    <code>{state.bid:.2f} / {state.ask:.2f}</code>  <i>(sp ${state.spread_usd:.2f})</i>",
-            f"<b>BALANCE</b>  <code>{self._format_money(state.balance, ccy)}</code>  |  <b>EQ</b> <code>{self._format_money(state.equity, ccy)}</code>",
-            f"<b>DAY PNL</b>  {pnl_dir} <code>{self._format_money(state.daily_pnl_usd, ccy, signed=True)}</code>  |  <b>FREE</b> <code>{self._format_money(state.free_margin, ccy)}</code>",
+            f"<b>QUOTE</b>    <code>{state.bid:.2f} / {state.ask:.2f}</code>  <i>(sp ${state.spread_usd:.2f})</i>",
+            f"<b>BALANCE</b>  <code>{self._format_money(state.balance, ccy)}</code>",
+            f"<b>EQUITY</b>   <code>{self._format_money(state.equity, ccy)}</code>  <i>(free {self._format_money(state.free_margin, ccy)})</i>",
+            f"<b>DAY PNL</b>  {pnl_dir} <b><code>{self._format_money(state.daily_pnl_usd, ccy, signed=True)}</code></b>",
             "",
-            f"<b>POSITIONS ({len(state.positions)})</b>",
+            f"<b>◈ OPEN POSITIONS ({len(state.positions)}/4)</b>",
         ]
         if not state.positions:
-            lines.append("   <i>None</i>")
+            lines.append("   <code>─ Flat (no open risk)</code>")
         for p in state.positions:
-            be_tag = " [BE]" if p.be_applied else ""
+            be_tag = " [BE ✓]" if p.be_applied else " [RISK]"
             hold_tag = " [KEPT]" if p.held else " [ML]"
             p_dir = "▲" if p.profit >= 0 else "▼"
             lines.append(
                 f"   {p_dir} <code>#{p.ticket} {p.type} {p.volume:.2f} @ {p.open_price:.2f}</code>{hold_tag}\n"
-                f"      SL <code>{p.sl:.2f}</code> · TP <code>{p.tp:.2f}</code> · <b>{self._format_money(p.profit, ccy, signed=True)}</b>{be_tag}"
+                f"      <code>SL {p.sl:.2f} · TP {p.tp:.2f}</code> · <b>{self._format_money(p.profit, ccy, signed=True)}</b>{be_tag}"
             )
 
-        lines.append(f"\n<b>PENDING ({len(state.pending_orders)})</b>")
-        if not state.pending_orders:
-            lines.append("   <i>None</i>")
-        for o in state.pending_orders:
-            lines.append(
-                f"   ▪ <code>#{o.ticket} {html.escape(o.type)} {o.volume:.2f} @ {o.price:.2f}</code>\n"
-                f"      SL <code>{o.sl:.2f}</code> · TP <code>{o.tp:.2f}</code>"
-            )
+        if state.pending_orders:
+            lines.append(f"\n<b>◈ PENDING ({len(state.pending_orders)})</b>")
+            for o in state.pending_orders:
+                lines.append(
+                    f"   ▪ <code>#{o.ticket} {html.escape(o.type)} {o.volume:.2f} @ {o.price:.2f}</code>"
+                )
         if self.runtime.last_report is not None:
             r = self.runtime.last_report
             lines.append(
-                f"\n<b>LAST AI</b>  {self._bias_badge(r.decision.bias)} · <code>{html.escape(r.decision.order_intent)}</code> "
-                f"({r.confluence_score}/5) — <i>{html.escape(r.validation_note[:75])}</i>"
+                f"\n<blockquote><b>LAST AI:</b> {self._bias_badge(r.decision.bias)} · <code>{html.escape(r.decision.order_intent)}</code> "
+                f"({r.confluence_score}/5) — <i>{html.escape(r.validation_note[:70])}</i></blockquote>"
             )
         return "\n".join(lines)
 
@@ -401,46 +401,57 @@ class TelegramController:
         return InlineKeyboardMarkup(rows)
 
     def _format_menu_text(self) -> str:
-        mode_map = {"auto": "■ AUTO", "confirm": "◇ CONFIRM", "pause": "▫ PAUSED"}
+        mode_map = {"auto": "◉ AUTO", "confirm": "◇ CONFIRM", "pause": "○ PAUSED"}
         mode_badge = mode_map.get(self.runtime.mode, self.runtime.mode.upper())
         strat_label = (
-            "M15 Precision [B2]" if self.runtime.strategy_mode == "M15_PRECISION" else "M5 Intraday [B2]"
+            "M15 Precision · B2" if self.runtime.strategy_mode == "M15_PRECISION" else "M5 Intraday · B2"
         )
         if self.ml_runner is not None:
             ver_tag = (
-                "✓ Verified"
+                "✓ VERIFIED"
                 if self.ml_runner.is_mode_verified(self.runtime.strategy_mode)
-                else "× Unverified"
+                else "× UNVERIFIED"
             )
         else:
-            ver_tag = "▫ ML Offline"
-        hours = "▪ KillZone Only" if self.settings.require_killzone else "◇ 24/5 Flexible"
+            ver_tag = "○ OFFLINE"
+        hours = "◉ KillZone" if self.settings.require_killzone else "○ 24/5"
         sess = evaluate_session()
         state = self.bridge.read_ea_state()
+        sym_txt = html.escape(state.symbol if state is not None else self.settings.mt5_symbol)
         if state is None:
-            mt5_txt = "▫ Offline"
+            mt5_txt = "○ Offline"
+            live_ticker = "<blockquote><i>MT5 terminal not connected</i></blockquote>"
         else:
             age = int(time.time()) - state.updated_at_unix
-            mt5_txt = "■ Live" if age <= 60 and not state.paused else ("▫ Paused" if age <= 60 else "× MT5 Closed")
-        sym_txt = html.escape(state.symbol if state is not None else self.settings.mt5_symbol)
+            mt5_txt = "◉ Live" if age <= 60 and not state.paused else ("▫ Paused" if age <= 60 else "× Stale")
+            ccy = self._resolve_account_currency(state)
+            pnl_dir = "▲" if state.daily_pnl_usd >= 0 else "▼"
+            live_ticker = (
+                "<blockquote>"
+                f"<b>QUOTE</b> <code>{state.bid:.2f}</code>  │  <b>EQ</b> <code>{self._format_money(state.equity, ccy)}</code>\n"
+                f"<b>DAY</b>   {pnl_dir} <code>{self._format_money(state.daily_pnl_usd, ccy, signed=True)}</code>  │  "
+                f"<b>OPEN</b> <code>{len(state.positions)}/4</code>"
+                "</blockquote>"
+            )
         return (
-            f"<b>■ EA-LEARNINGX PANEL</b>  <code>{sym_txt} · B2</code>\n"
-            "──────────────────\n"
-            f"<b>MODE</b>      <code>{mode_badge}</code>\n"
+            "<code>┌──────────────────────────┐</code>\n"
+            f"<code>│</code> <b>EA-LEARNINGX</b> · <code>{sym_txt:<9}</code> <code>│</code>\n"
+            "<code>└──────────────────────────┘</code>\n"
+            f"{live_ticker}\n"
+            f"<b>MODE</b>      <code>{mode_badge}</code>  │  <b>MT5</b> <code>{mt5_txt}</code>\n"
             f"<b>STRATEGY</b>  <code>{strat_label}</code>  <i>({ver_tag})</i>\n"
-            f"<b>HOURS</b>     <code>{hours}</code>\n"
-            f"<b>MARKET</b>    <code>{html.escape(sess.session_name)}</code>  ·  <b>MT5</b> <code>{mt5_txt}</code>"
+            f"<b>SESSION</b>   <code>{html.escape(sess.session_name)}</code>  │  <code>{hours}</code>"
         )
 
     def _build_menu_keyboard(self) -> InlineKeyboardMarkup:
         def _mode_label(mode_val: ExecutionMode, label: str) -> str:
-            return f"■ {label}" if self.runtime.mode == mode_val else label
+            return f"[■ {label}]" if self.runtime.mode == mode_val else label
 
         def _strat_label(strat_val: StrategyMode, label: str) -> str:
-            return f"■ {label}" if self.runtime.strategy_mode == strat_val else label
+            return f"[■ {label}]" if self.runtime.strategy_mode == strat_val else label
 
-        kz_label = "Hours: KillZone" if self.settings.require_killzone else "Hours: 24/5"
-        alerts_label = "Alerts: ON" if self.runtime.trade_alerts_enabled else "Alerts: OFF"
+        kz_label = "◐ KillZone: ON" if self.settings.require_killzone else "○ Hours: 24/5"
+        alerts_label = "◉ Alerts: ON" if self.runtime.trade_alerts_enabled else "○ Alerts: OFF"
         return InlineKeyboardMarkup([
             [
                 InlineKeyboardButton(_mode_label("auto", "Auto"), callback_data="menu:mode:auto"),
@@ -448,34 +459,35 @@ class TelegramController:
                 InlineKeyboardButton(_mode_label("pause", "Stop"), callback_data="menu:mode:pause"),
             ],
             [
-                InlineKeyboardButton(_strat_label("M15_PRECISION", "M15 Precision"), callback_data="strategy:M15_PRECISION"),
-                InlineKeyboardButton(_strat_label("M5_INTRADAY", "M5 Intraday"), callback_data="strategy:M5_INTRADAY"),
+                InlineKeyboardButton(_strat_label("M15_PRECISION", "M15 B2"), callback_data="strategy:M15_PRECISION"),
+                InlineKeyboardButton(_strat_label("M5_INTRADAY", "M5 B2"), callback_data="strategy:M5_INTRADAY"),
+            ],
+            [
+                InlineKeyboardButton("◈ Status", callback_data="menu:status"),
+                InlineKeyboardButton("◈ SMC Chart", callback_data="menu:smc"),
+                InlineKeyboardButton("◈ Stats", callback_data="menu:stats"),
+            ],
+            [
+                InlineKeyboardButton("▸ Analyze Now", callback_data="menu:analyze"),
+                InlineKeyboardButton("◈ ML Models", callback_data="menu:ml_models"),
             ],
             [
                 InlineKeyboardButton(kz_label, callback_data="menu:toggle_kz"),
-                InlineKeyboardButton("Analyze Now", callback_data="menu:analyze"),
-            ],
-            [
-                InlineKeyboardButton("ML Models", callback_data="menu:ml_models"),
-                InlineKeyboardButton("Retrain ML", callback_data="ml:retrain"),
-            ],
-            [
-                InlineKeyboardButton("Status", callback_data="menu:status"),
-                InlineKeyboardButton("SMC Chart", callback_data="menu:smc"),
-                InlineKeyboardButton("Stats", callback_data="menu:stats"),
-            ],
-            [
-                InlineKeyboardButton("Move BE", callback_data="menu:be"),
                 InlineKeyboardButton(alerts_label, callback_data="menu:toggle_alerts"),
-                InlineKeyboardButton("Close All", callback_data="menu:close_all"),
+            ],
+            [
+                InlineKeyboardButton("▪ Move BE", callback_data="menu:be"),
+                InlineKeyboardButton("↻ Retrain ML", callback_data="ml:retrain"),
+                InlineKeyboardButton("× Close All", callback_data="menu:close_all"),
             ],
         ])
 
     def _format_ml_models_html(self) -> str:
         lines = [
-            "<b>■ EA-LEARNINGX ML BUNDLES</b>",
-            "──────────────────",
-            f"<b>ACTIVE</b>  <code>{self.runtime.strategy_mode}</code>",
+            "<code>┌──────────────────────────┐</code>",
+            "<code>│</code>  <b>ML MODELS · WALK-FWD</b>    <code>│</code>",
+            "<code>└──────────────────────────┘</code>",
+            f"<b>ACTIVE</b>  <code>{self.runtime.strategy_mode} (B2)</code>",
         ]
         for mode_name in ("M15_PRECISION", "M5_INTRADAY"):
             bundle = (
@@ -483,24 +495,25 @@ class TelegramController:
                 if self.ml_runner is not None
                 else load_bundle(mode_name, self.settings.ml_models_dir)  # type: ignore[arg-type]
             )
-            tag = "▪" if mode_name == "M15_PRECISION" else "▫"
+            tag = "■" if mode_name == self.runtime.strategy_mode else "▫"
             if bundle is None:
-                lines.append(f"\n{tag} <b>{mode_name}:</b> <i>Not trained</i>")
+                lines.append(f"\n{tag} <b>{mode_name}</b>  <i>Not trained</i>")
                 continue
             m = bundle.metrics
             ver_badge = "✓ VERIFIED" if m.verified_for_live else "× UNVERIFIED"
+            wr_bar = self._meter_bar(m.oos_win_rate, 8)
             lines.append(
                 f"\n{tag} <b>{mode_name}</b>  <code>{ver_badge}</code>\n"
-                f"   Trades: <code>{m.oos_trades}</code> · WR: <code>{m.oos_win_rate * 100:.1f}%</code> · PF: <code>{m.oos_profit_factor:.2f}</code>\n"
-                f"   Net: <code>${m.oos_net_pnl_usd:+.2f} (@0.02 split)</code> · Th: <code>{m.chosen_threshold:.2f}</code>"
+                f"   <code>{wr_bar}</code> <b>{m.oos_win_rate * 100:.1f}%</b> · <code>{m.oos_trades}T</code> · <b>PF {m.oos_profit_factor:.2f}</b>\n"
+                f"   Net <code>${m.oos_net_pnl_usd:+.2f}</code> · Th <code>{m.chosen_threshold:.2f}</code>"
             )
             if m.fail_reason:
-                lines.append(f"   Note: <i>{html.escape(m.fail_reason)}</i>")
+                lines.append(f"   <i>{html.escape(m.fail_reason)}</i>")
         if self.runtime.last_ml_prediction is not None:
             p = self.runtime.last_ml_prediction
             lines.append(
-                f"\n<b>LAST BAR</b>  <code>{p.timeframe} · HMM {p.regime} · {p.order_intent}</code> "
-                f"(L={p.prob_long:.2f}, S={p.prob_short:.2f})"
+                f"\n<blockquote><b>LAST BAR:</b> <code>{p.timeframe} · HMM {p.regime} · {p.order_intent}</code> "
+                f"(L {p.prob_long:.0%} / S {p.prob_short:.0%})</blockquote>"
             )
         return "\n".join(lines)
 
@@ -512,9 +525,27 @@ class TelegramController:
             ],
             [
                 InlineKeyboardButton("↻ Retrain Active ML", callback_data="ml:retrain"),
-                InlineKeyboardButton("■ Panel", callback_data="menu:panel"),
+                InlineKeyboardButton("◄ Back to Panel", callback_data="menu:panel"),
             ],
         ])
+
+    async def _edit_or_reply(
+        self,
+        query: CallbackQuery,
+        text: str,
+        reply_markup: InlineKeyboardMarkup | None = None,
+    ) -> None:
+        """Update dashboard view in-place when on a text card; reply cleanly when on a photo card."""
+        if query.message is not None and getattr(query.message, "photo", None):
+            await query.message.reply_text(text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+            return
+        try:
+            await query.edit_message_text(text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+        except BadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+            if query.message is not None:
+                await query.message.reply_text(text, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
 
     async def _edit_menu_safely(self, query: CallbackQuery, unchanged_notice: str) -> None:
         """Edit the inline control panel, ignoring no-op edits with clear user feedback."""
@@ -538,13 +569,15 @@ class TelegramController:
         pnl_dir = "▲" if st.net_realized_pnl >= 0 else "▼"
         pf_txt = "∞" if st.profit_factor >= 99.0 else f"{st.profit_factor:.2f}"
         return (
-            "<b>■ PERFORMANCE JOURNAL</b>\n"
+            "<code>┌──────────────────────────┐</code>\n"
+            "<code>│</code>  <b>PERFORMANCE JOURNAL</b>     <code>│</code>\n"
+            "<code>└──────────────────────────┘</code>\n"
+            f"<b>WIN RATE</b>  <code>{wr_bar}</code> <b>{st.win_rate_pct:.1f}%</b>\n"
+            f"<b>RECORD</b>    <code>{st.wins}W / {st.losses}L</code>  │  <b>PF</b> <code>{pf_txt}</code>\n"
+            f"<b>REALIZED</b>  {pnl_dir} <b><code>{self._format_money(st.net_realized_pnl, ccy, signed=True)}</code></b>\n"
             "──────────────────\n"
-            f"<b>ANALYSES</b>  <code>{st.total_analyses}</code>  ·  <b>SETUPS</b> <code>{st.actionable_signals}</code>\n"
-            f"<b>TRADES</b>    <code>{st.trades_opened}</code> open · <code>{st.trades_closed}</code> closed\n"
-            f"<b>BE LOCKS</b>  <code>{st.be_triggered_count}</code>\n"
-            f"<b>WIN RATE</b>  <code>{wr_bar}</code> <b>{st.win_rate_pct:.1f}%</b> ({st.wins}W / {st.losses}L)\n"
-            f"<b>PF</b>        <code>{pf_txt}</code>  |  <b>REALIZED</b> {pnl_dir} <code>{self._format_money(st.net_realized_pnl, ccy, signed=True)}</code>"
+            f"<b>TRADES</b>    <code>{st.trades_opened}</code> open · <code>{st.trades_closed}</code> closed · <code>{st.be_triggered_count}</code> BE\n"
+            f"<b>SIGNALS</b>   <code>{st.total_analyses}</code> logged · <code>{st.actionable_signals}</code> setups"
         )
 
     def _status_keyboard(self, state: EaState | None = None) -> InlineKeyboardMarkup:
@@ -568,11 +601,11 @@ class TelegramController:
         rows.extend([
             [
                 InlineKeyboardButton("↻ Refresh", callback_data="menu:status"),
-                InlineKeyboardButton("▪ Analyze Now", callback_data="menu:analyze"),
+                InlineKeyboardButton("◈ SMC Chart", callback_data="menu:smc"),
             ],
             [
                 InlineKeyboardButton("▪ Move BE", callback_data="menu:be"),
-                InlineKeyboardButton("■ Panel", callback_data="menu:panel"),
+                InlineKeyboardButton("◄ Back to Panel", callback_data="menu:panel"),
             ],
         ])
         return InlineKeyboardMarkup(rows)
@@ -581,10 +614,10 @@ class TelegramController:
         return InlineKeyboardMarkup([
             [
                 InlineKeyboardButton("↻ Refresh SMC", callback_data="menu:smc"),
-                InlineKeyboardButton("▪ Analyze Now", callback_data="menu:analyze"),
+                InlineKeyboardButton("▸ Analyze Now", callback_data="menu:analyze"),
             ],
             [
-                InlineKeyboardButton("▪ Status", callback_data="menu:status"),
+                InlineKeyboardButton("◈ Status", callback_data="menu:status"),
                 InlineKeyboardButton("■ Panel", callback_data="menu:panel"),
             ],
         ])
@@ -593,8 +626,8 @@ class TelegramController:
         return InlineKeyboardMarkup([
             [
                 InlineKeyboardButton("↻ Refresh", callback_data="menu:stats"),
-                InlineKeyboardButton("▪ Analyze Now", callback_data="menu:analyze"),
-                InlineKeyboardButton("■ Panel", callback_data="menu:panel"),
+                InlineKeyboardButton("◈ Status", callback_data="menu:status"),
+                InlineKeyboardButton("◄ Panel", callback_data="menu:panel"),
             ]
         ])
 
@@ -961,18 +994,18 @@ class TelegramController:
             action = data.split(":", 1)[1]
             assert query.message is not None
             if action == "panel":
-                await query.message.reply_text(
+                await self._edit_or_reply(
+                    query,
                     self._format_menu_text(),
                     reply_markup=self._build_menu_keyboard(),
-                    parse_mode=ParseMode.HTML,
                 )
                 return
             if action == "status":
                 st_live = self.bridge.read_ea_state()
-                await query.message.reply_text(
+                await self._edit_or_reply(
+                    query,
                     self._format_status(st_live),
                     reply_markup=self._status_keyboard(st_live),
-                    parse_mode=ParseMode.HTML,
                 )
                 return
             if action == "smc":
@@ -1007,17 +1040,17 @@ class TelegramController:
                     )
                 return
             if action == "stats":
-                await query.message.reply_text(
+                await self._edit_or_reply(
+                    query,
                     self._format_stats_html(),
                     reply_markup=self._stats_keyboard(),
-                    parse_mode=ParseMode.HTML,
                 )
                 return
             if action == "ml_models":
-                await query.message.reply_text(
+                await self._edit_or_reply(
+                    query,
                     self._format_ml_models_html(),
                     reply_markup=self._ml_models_keyboard(),
-                    parse_mode=ParseMode.HTML,
                 )
                 return
             if action == "analyze":
