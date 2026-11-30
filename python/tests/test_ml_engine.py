@@ -536,23 +536,24 @@ def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None
     kz_time = datetime(2026, 11, 30, 13, 30, tzinfo=timezone.utc)   # NY Overlap Kill Zone
     off_time = datetime(2026, 11, 30, 4, 0, tzinfo=timezone.utc)   # Asian Off-Killzone
 
-    # Case 1: P(S)=0.42 passes Kill Zone (th=0.40), blocked in Asian Off-Killzone (th=0.44)
+    # Case 1: Default 0.41 KZ floor + 0.04 Off-KZ boost -> 0.41 KZ / 0.45 Off-KZ
+    # P(S)=0.42 passes Kill Zone (th=0.41), blocked in Asian Off-Killzone (th=0.45)
     r_mid_prob = _make_runner(0.42)
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
         pred_kz, _ = r_mid_prob.predict_mode("M15_PRECISION", now_utc=kz_time)
-        assert pred_kz.threshold == 0.40
+        assert pred_kz.threshold == 0.41
         assert pred_kz.order_intent == "MARKET_SELL"
 
         pred_off, _ = r_mid_prob.predict_mode("M15_PRECISION", now_utc=off_time)
-        assert pred_off.threshold == 0.44
+        assert pred_off.threshold == 0.45
         assert pred_off.order_intent == "NONE"
         assert pred_off.lot_scale == 0.0
 
-    # Case 2: P(S)=0.46 passes Asian Off-Killzone ML threshold (0.44), but SMC Veto blocks entry cleanly
+    # Case 2: P(S)=0.46 passes Asian Off-Killzone ML threshold (0.45), but SMC Veto blocks entry cleanly
     r_high_prob = _make_runner(0.46)
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=veto_gate):
         pred_veto, _ = r_high_prob.predict_mode("M15_PRECISION", now_utc=off_time)
-        assert pred_veto.threshold == 0.44
+        assert pred_veto.threshold == 0.45
         assert pred_veto.order_intent == "NONE"
         assert "SMC Veto" in pred_veto.reason
 

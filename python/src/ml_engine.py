@@ -106,7 +106,10 @@ class MlSignalRunner:
         now_dt = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
         session = evaluate_session(now_dt)
 
-        base_threshold = float(bundle.threshold)
+        base_threshold = max(
+            float(bundle.threshold),
+            float(self.settings.ml_killzone_threshold_floor),
+        )
         boost = float(self.settings.ml_off_killzone_threshold_boost)
         threshold = (
             base_threshold
