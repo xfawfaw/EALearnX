@@ -181,19 +181,34 @@ class TradeJournal:
                 (now, ticket),
             )
 
-    def sync_closed_deals(self, symbol: str, deals: list[EaClosedDeal]) -> None:
-        """Reconcile exact MT5 closed deal profit/swap/commission into SQLite."""
+    def sync_closed_deals(
+        self,
+        symbol: str,
+        deals: list[EaClosedDeal],
+        active_tickets: set[int] | None = None,
+    ) -> None:
+        """Reconcile exact MT5 closed deal profit/swap/commission into SQLite, summing partial closes."""
         if not deals:
             return
+        active = active_tickets or set()
+        grouped: dict[int, list[EaClosedDeal]] = {}
+        for d in deals:
+            grouped.setdefault(d.pos_id, []).append(d)
+
         with self._connect() as conn:
-            for d in deals:
+            for pos_id, grp in grouped.items():
+                if pos_id in active:
+                    continue
+                total_pnl = round(sum(d.net_pnl for d in grp), 2)
+                latest = max(grp, key=lambda d: d.closed_at)
+                total_vol = round(sum(d.volume for d in grp), 2)
                 updated = conn.execute(
                     """
                     UPDATE trades
                     SET last_profit = ?, closed_at = ?, status = 'CLOSED'
                     WHERE ticket = ?
                     """,
-                    (d.net_pnl, d.closed_at, d.pos_id),
+                    (total_pnl, latest.closed_at, pos_id),
                 ).rowcount
                 if updated == 0:
                     conn.execute(
@@ -204,14 +219,14 @@ class TradeJournal:
                         ) VALUES (?, ?, ?, ?, ?, 0.0, 0.0, ?, 0, ?, ?, 'CLOSED')
                         """,
                         (
-                            d.pos_id,
+                            pos_id,
                             symbol,
-                            d.side,
-                            d.volume,
-                            d.close_price,
-                            d.closed_at,
-                            d.net_pnl,
-                            d.closed_at,
+                            latest.side,
+                            total_vol,
+                            latest.close_price,
+                            latest.closed_at,
+                            total_pnl,
+                            latest.closed_at,
                         ),
                     )
 

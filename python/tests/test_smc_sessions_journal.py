@@ -180,3 +180,36 @@ def test_journal_records_signals_and_trade_lifecycle(tmp_path: Path) -> None:
     assert updated_stats.losses == 1
     assert updated_stats.net_realized_pnl == 30.0
     assert updated_stats.profit_factor == 2.5
+
+
+def test_sync_closed_deals_sums_partial_tp_legs_and_ignores_active_ticket(tmp_path: Path) -> None:
+    from python.src.schemas import EaClosedDeal
+
+    journal = TradeJournal(tmp_path / "journal.db")
+    pos = EaPosition(
+        ticket=4812173299,
+        type="SELL",
+        volume=0.16,
+        open_price=3656.88,
+        sl=3671.66,
+        tp=3607.33,
+        profit=120.0,
+        be_applied=True,
+    )
+    journal.upsert_open_position("XAUUSDc", pos)
+
+    # While runner leg is still active, partial TP1 deal must NOT mark trade CLOSED
+    tp1_deal = EaClosedDeal(
+        pos_id=4812173299, side="SELL", volume=0.08, close_price=3641.55, net_pnl=122.60, closed_at=1000
+    )
+    journal.sync_closed_deals("XAUUSDc", [tp1_deal], active_tickets={4812173299})
+    assert journal.get_stats().trades_closed == 0
+
+    # Once runner closes too, both partial deals sum into exact total realized PnL (489.20)
+    runner_deal = EaClosedDeal(
+        pos_id=4812173299, side="SELL", volume=0.08, close_price=3611.05, net_pnl=366.60, closed_at=2000
+    )
+    journal.sync_closed_deals("XAUUSDc", [runner_deal, tp1_deal], active_tickets=set())
+    stats = journal.get_stats()
+    assert stats.trades_closed == 1
+    assert round(stats.net_realized_pnl, 2) == 489.20

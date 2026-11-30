@@ -1297,7 +1297,11 @@ class TelegramController:
         for p in state.positions:
             self.journal.upsert_open_position(state.symbol, p)
         if state.closed_deals:
-            self.journal.sync_closed_deals(state.symbol, state.closed_deals)
+            self.journal.sync_closed_deals(
+                state.symbol,
+                state.closed_deals,
+                active_tickets=set(pos_map.keys()),
+            )
 
         if not self.runtime.state_initialized:
             self.runtime.known_position_tickets = set(pos_map.keys())
