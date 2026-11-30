@@ -28,6 +28,7 @@ from .schemas import (
     StrategyMode,
 )
 from .sessions import evaluate_session
+from .smc import evaluate_smc_ml_gate
 
 logger = logging.getLogger(__name__)
 
@@ -102,20 +103,56 @@ class MlSignalRunner:
 
         prob_long = float(bundle.xgb_long.predict_proba(X_row)[0, 1])
         prob_short = float(bundle.xgb_short.predict_proba(X_row)[0, 1])
-        threshold = float(bundle.threshold)
+        now_dt = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        session = evaluate_session(now_dt)
+
+        base_threshold = float(bundle.threshold)
+        boost = float(self.settings.ml_off_killzone_threshold_boost)
+        threshold = (
+            base_threshold
+            if session.in_killzone or boost <= 0.0
+            else round(min(0.95, base_threshold + boost), 4)
+        )
 
         long_ok = prob_long >= threshold and prob_long > prob_short
         short_ok = prob_short >= threshold and prob_short > prob_long
 
-        alignment_note = ""
+        alignment_notes: list[str] = []
         if mode == "M5_INTRADAY" and "htf_ema_21_50_diff" in features_df.columns:
             htf_diff = float(features_df["htf_ema_21_50_diff"].iloc[-1])
             if long_ok and htf_diff < 0.0:
                 long_ok = False
-                alignment_note = f"BUY vetoed by M15 HTF trend ({htf_diff:+.2f})"
+                alignment_notes.append(f"BUY vetoed by M15 HTF trend ({htf_diff:+.2f})")
             elif short_ok and htf_diff > 0.0:
                 short_ok = False
-                alignment_note = f"SELL vetoed by M15 HTF trend ({htf_diff:+.2f})"
+                alignment_notes.append(f"SELL vetoed by M15 HTF trend ({htf_diff:+.2f})")
+
+        if self.settings.ml_smc_gate_enabled and (long_ok or short_ok):
+            h1_df: pd.DataFrame | None = None
+            try:
+                h1_df = self.mt5_feed.fetch_closed_bars("H1", 120)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("H1 fetch failed for SMC gate; using M15 fallback: %s", exc)
+            m15_smc_df = df if mode == "M15_PRECISION" else (htf_df if htf_df is not None else df)
+            atr_smc = (
+                max(float(features_df["atr_14"].iloc[-1]), 0.5)
+                if mode == "M15_PRECISION"
+                else None
+            )
+            if long_ok:
+                smc_gate = evaluate_smc_ml_gate(
+                    "LONG", m15_smc_df, h1_df, prob_long, prob_short, atr_m15=atr_smc
+                )
+                if not smc_gate.allowed:
+                    long_ok = False
+                alignment_notes.append(smc_gate.reason)
+            elif short_ok:
+                smc_gate = evaluate_smc_ml_gate(
+                    "SHORT", m15_smc_df, h1_df, prob_short, prob_long, atr_m15=atr_smc
+                )
+                if not smc_gate.allowed:
+                    short_ok = False
+                alignment_notes.append(smc_gate.reason)
 
         order_intent: OrderIntent = "NONE"
         if long_ok:
@@ -146,7 +183,6 @@ class MlSignalRunner:
             tp_price = 0.0
             trail_atr_usd = 0.0
 
-        now_dt = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
         now_unix = int(now_dt.timestamp())
         max_hold_until = (
             (now_unix + spec.runner_horizon_bars * spec.bar_seconds)
@@ -159,9 +195,8 @@ class MlSignalRunner:
         reason_parts = [
             f"{mode} {latest_regime}",
             f"P(L)={prob_long:.2f}/P(S)={prob_short:.2f} (th={threshold:.2f})",
+            *alignment_notes,
         ]
-        if alignment_note:
-            reason_parts.append(alignment_note)
 
         pred = MlPrediction(
             mode=mode,
@@ -314,6 +349,14 @@ class MlSignalRunner:
         if execution_mode in {"auto", "confirm"}:
             self.bridge.write_signal(payload)
 
+        logger.info(
+            "ML bar %s | %s | intent=%s | allow=%s | %s",
+            mode,
+            session.session_name,
+            payload.order_intent,
+            payload.trade_allowed,
+            payload.reason,
+        )
         return (pred, payload, True)
 
     def confirm_prediction(

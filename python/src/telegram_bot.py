@@ -1219,6 +1219,9 @@ class TelegramController:
                 "──────────────────",
                 f"<code>HMM {pred.regime}</code> · L <code>{pred.prob_long:.0%}</code> / S <code>{pred.prob_short:.0%}</code> <i>(th {pred.threshold:.0%})</i>",
             ])
+            smc_note = next((p.strip() for p in pred.reason.split("|") if "SMC " in p), "")
+            if smc_note:
+                lines.append(f"<i>{html.escape(smc_note[:140])}</i>")
             msg = "\n".join(lines)
             chart_png = (
                 await asyncio.to_thread(render_analysis_chart, market, None, None, pred)
@@ -1239,12 +1242,14 @@ class TelegramController:
             self.runtime.pending_signals[sig.signal_id] = confirmed_sig
             kb = self._analysis_keyboard(pending_signal_id=sig.signal_id)
             tp1_str = f" · <b>TP1</b> <code>{pred.tp1_price:.2f}</code>" if pred.tp1_price > 0 else ""
+            smc_note = next((p.strip() for p in pred.reason.split("|") if "SMC " in p), "")
+            smc_line = f"\n<i>{html.escape(smc_note[:140])}</i>" if smc_note else ""
             msg = (
                 f"<b>◇ APPROVAL REQUIRED ({pred.mode})</b> · <code>{sig.signal_id}</code>\n"
                 "──────────────────\n"
                 f"<code>{pred.timeframe}</code> · <code>HMM {pred.regime}</code> · <b>{pred.order_intent}</b>\n"
                 f"<b>ENTRY</b> <code>{pred.entry_price:.2f}</code> · <b>SL</b> <code>{pred.sl_price:.2f}</code>{tp1_str} · <b>TP2</b> <code>{pred.tp_price:.2f}</code>\n"
-                f"Prob L=<code>{pred.prob_long:.2f}</code> / S=<code>{pred.prob_short:.2f}</code>"
+                f"Prob L=<code>{pred.prob_long:.2f}</code> / S=<code>{pred.prob_short:.2f}</code> <i>(th {pred.threshold:.0%})</i>{smc_line}"
             )
             chart_png = (
                 await asyncio.to_thread(render_analysis_chart, market, None, None, pred)

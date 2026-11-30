@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     ml_max_sl_usd: float = Field(default=15.0, gt=0.0)
     ml_cent_lot_min: float = Field(default=0.16, gt=0.0)
     ml_cent_lot_max: float = Field(default=0.25, gt=0.0)
+    ml_smc_gate_enabled: bool = True
+    ml_off_killzone_threshold_boost: float = Field(default=0.04, ge=0.0, le=0.30)
 
     # Exness HMR Guard
     hmr_pre_news_minutes: int = Field(default=15, ge=0, le=120)

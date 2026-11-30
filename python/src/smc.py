@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
+
+import pandas as pd
 
 from .schemas import (
     AnchoredSetup,
@@ -392,3 +395,194 @@ def format_smc_summary(smc: SmcSnapshot) -> str:
             f"  Anchored SELL_LIMIT: {a.entry:.2f} | SL={a.sl:.2f} | TP={a.tp:.2f} (R:R 1:{a.rr:.2f}, {a.zone_label})"
         )
     return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class SmcMlGateResult:
+    """Result of evaluating V3 Institutional SMC/ICT gate for an ML candidate signal."""
+
+    allowed: bool
+    path: str
+    reason: str
+    h1_trend: str
+    h1_pd: float
+    m15_trend: str
+    m15_pd: float
+    factors: tuple[str, ...] = ()
+
+
+def df_to_ohlcv_bars(df: pd.DataFrame) -> list[OhlcvBar]:
+    """Convert a closed-bar OHLCV DataFrame (t, o, h, l, c, v) into OhlcvBar models."""
+    if df is None or df.empty:
+        return []
+    return [
+        OhlcvBar(
+            t=int(r.t),
+            o=float(r.o),
+            h=float(r.h),
+            l=float(r.l),
+            c=float(r.c),
+            v=int(round(float(r.v))),
+        )
+        for r in df.itertuples(index=False)
+    ]
+
+
+def _wilder_atr_14(bars: list[OhlcvBar]) -> float:
+    """Compute Wilder EWM ATR(14) on closed OhlcvBar candles (matching ml_features.atr_14)."""
+    if len(bars) < 2:
+        return max(bars[-1].h - bars[-1].l, 0.5) if bars else 1.0
+    trs: list[float] = [bars[0].h - bars[0].l]
+    for i in range(1, len(bars)):
+        prev_c = bars[i - 1].c
+        b = bars[i]
+        trs.append(max(b.h - b.l, abs(b.h - prev_c), abs(b.l - prev_c)))
+    atr = float(pd.Series(trs, dtype=float).ewm(alpha=1.0 / 14.0, adjust=False).mean().iloc[-1])
+    return max(atr, 0.5)
+
+
+def evaluate_smc_ml_gate(
+    side: Literal["LONG", "SHORT"],
+    m15_df: pd.DataFrame,
+    h1_df: pd.DataFrame | None,
+    prob: float,
+    opp_prob: float,
+    atr_m15: float | None = None,
+) -> SmcMlGateResult:
+    """Evaluate V3 Institutional SMC/ICT gate (with-trend zone or high-confluence counter-trend).
+
+    With-Trend path:
+      H1 or M15 structure aligned + not chasing P/D (LONG <= 0.65, SHORT >= 0.35)
+      + within 1.5x ATR of an unmitigated OB/FVG or recent sweep/CHoCH.
+
+    Counter-Trend Reversal path:
+      Extreme P/D (LONG <= 0.30 H1 or <= 0.25 M15; SHORT >= 0.70 H1 or >= 0.75 M15)
+      + OB/FVG or sweep/CHoCH + ML conviction margin >= 0.02 over opposite side.
+    """
+    m15_bars = df_to_ohlcv_bars(m15_df)
+    if len(m15_bars) < 20:
+        return SmcMlGateResult(
+            allowed=False,
+            path="insufficient_bars",
+            reason="SMC Veto: insufficient M15 bars (<20)",
+            h1_trend="RANGING",
+            h1_pd=0.5,
+            m15_trend="RANGING",
+            m15_pd=0.5,
+        )
+
+    m15_win = m15_bars[-80:]
+    h1_bars = df_to_ohlcv_bars(h1_df) if h1_df is not None else []
+    h1_win = h1_bars[-80:] if len(h1_bars) >= 10 else m15_win
+
+    atr = max(float(atr_m15), 0.5) if (atr_m15 is not None and atr_m15 > 0.0) else _wilder_atr_14(m15_win)
+    px = m15_win[-1].c
+
+    s_m15 = analyze_timeframe_structure(m15_win, "M15")
+    s_h1 = analyze_timeframe_structure(h1_win, "H1") if len(h1_bars) >= 10 else s_m15
+
+    bull_obs, bear_obs = find_order_blocks(m15_win[-50:], "M15", px, atr)
+    bull_fvgs, bear_fvgs = find_unmitigated_fvgs(
+        m15_win[-50:], "M15", px, min_gap_usd=max(0.5, atr * 0.15)
+    )
+    bsl, ssl = find_liquidity_pools(m15_win[-60:], px)
+
+    prev_hi = max(b.h for b in m15_win[-23:-3]) if len(m15_win) >= 24 else m15_win[-1].h
+    prev_lo = min(b.l for b in m15_win[-23:-3]) if len(m15_win) >= 24 else m15_win[-1].l
+    recent_bsl_sweep = any(b.h > prev_hi and b.c < prev_hi for b in m15_win[-3:])
+    recent_ssl_sweep = any(b.l < prev_lo and b.c > prev_lo for b in m15_win[-3:])
+
+    near_dist = 1.5 * atr
+    h1_pd = s_h1.premium_discount_ratio
+    m15_pd = s_m15.premium_discount_ratio
+    margin = prob - opp_prob
+
+    factors: list[str] = []
+    if side == "LONG":
+        near_ob = any(abs(px - z.high) <= near_dist or (z.low <= px <= z.high) for z in bull_obs)
+        near_fvg = any(abs(px - z.high) <= near_dist or (z.low <= px <= z.high) for z in bull_fvgs)
+        near_liq = any(abs(px - lvl) <= near_dist for lvl in ssl)
+        sweep = recent_ssl_sweep
+        choch = s_m15.last_event == "CHOCH_UP"
+        trend_aligned = (s_h1.trend == "BULLISH") or (s_m15.trend == "BULLISH")
+        pd_not_chasing = h1_pd <= 0.65
+        pd_extreme = (h1_pd <= 0.30) or (m15_pd <= 0.25)
+        if near_ob:
+            factors.append("BullOB")
+        if near_fvg:
+            factors.append("BullFVG")
+        if sweep:
+            factors.append("SSL_Sweep")
+        if choch:
+            factors.append("CHoCH_UP")
+        if near_liq:
+            factors.append("NearSSL")
+    else:
+        near_ob = any(abs(z.low - px) <= near_dist or (z.low <= px <= z.high) for z in bear_obs)
+        near_fvg = any(abs(z.low - px) <= near_dist or (z.low <= px <= z.high) for z in bear_fvgs)
+        near_liq = any(abs(lvl - px) <= near_dist for lvl in bsl)
+        sweep = recent_bsl_sweep
+        choch = s_m15.last_event == "CHOCH_DOWN"
+        trend_aligned = (s_h1.trend == "BEARISH") or (s_m15.trend == "BEARISH")
+        pd_not_chasing = h1_pd >= 0.35
+        pd_extreme = (h1_pd >= 0.70) or (m15_pd >= 0.75)
+        if near_ob:
+            factors.append("BearOB")
+        if near_fvg:
+            factors.append("BearFVG")
+        if sweep:
+            factors.append("BSL_Sweep")
+        if choch:
+            factors.append("CHoCH_DOWN")
+        if near_liq:
+            factors.append("NearBSL")
+
+    zone_ok = near_ob or near_fvg
+    sweep_or_choch = sweep or choch or near_liq
+    v3_trend = trend_aligned and pd_not_chasing and (zone_ok or sweep_or_choch)
+    v3_counter = pd_extreme and (zone_ok or sweep_or_choch) and (margin >= 0.02)
+
+    struct_tag = f"H1={s_h1.trend}(P/D={h1_pd:.2f}) M15={s_m15.trend}(P/D={m15_pd:.2f})"
+    if v3_trend:
+        return SmcMlGateResult(
+            allowed=True,
+            path="inst_trend",
+            reason=f"SMC OK [Trend]: {struct_tag} · {', '.join(factors)}",
+            h1_trend=s_h1.trend,
+            h1_pd=h1_pd,
+            m15_trend=s_m15.trend,
+            m15_pd=m15_pd,
+            factors=tuple(factors),
+        )
+    if v3_counter:
+        return SmcMlGateResult(
+            allowed=True,
+            path="inst_counter",
+            reason=f"SMC OK [Counter-CT]: {struct_tag} · {', '.join(factors)}",
+            h1_trend=s_h1.trend,
+            h1_pd=h1_pd,
+            m15_trend=s_m15.trend,
+            m15_pd=m15_pd,
+            factors=tuple(factors),
+        )
+
+    if pd_extreme and (zone_ok or sweep_or_choch) and margin < 0.02:
+        path = "blocked_counter_margin"
+        detail = f"counter edge {margin:.2f} < 0.02"
+    elif trend_aligned and not pd_not_chasing:
+        path = "blocked_chasing"
+        detail = f"chasing P/D={h1_pd:.2f}"
+    else:
+        path = "blocked_no_zone"
+        detail = "no OB/FVG/Sweep/CHoCH zone"
+
+    return SmcMlGateResult(
+        allowed=False,
+        path=path,
+        reason=f"SMC Veto [{path}]: {detail} ({struct_tag})",
+        h1_trend=s_h1.trend,
+        h1_pd=h1_pd,
+        m15_trend=s_m15.trend,
+        m15_pd=m15_pd,
+        factors=tuple(factors),
+    )

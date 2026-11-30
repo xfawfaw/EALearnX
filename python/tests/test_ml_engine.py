@@ -54,7 +54,7 @@ class _FakeDataFeeds:
 def test_runner_deduplicates_same_closed_bar_and_blocks_unverified_auto(tmp_path):
     settings = Settings(
         _env_file=None,
-        bridge_dir=tmp_path / "bridge",
+        mt5_common_files_dir=tmp_path / "bridge",
         ml_models_dir=tmp_path / "models",
         require_killzone=False,
     )
@@ -101,7 +101,7 @@ def test_runner_deduplicates_same_closed_bar_and_blocks_unverified_auto(tmp_path
 def test_runner_verified_auto_emits_signal_with_max_hold_and_respects_hmr_blackout(tmp_path):
     settings = Settings(
         _env_file=None,
-        bridge_dir=tmp_path / "bridge",
+        mt5_common_files_dir=tmp_path / "bridge",
         ml_models_dir=tmp_path / "models",
         require_killzone=True,
     )
@@ -180,7 +180,7 @@ def test_runner_verified_auto_emits_signal_with_max_hold_and_respects_hmr_blacko
 def test_runner_retrain_mode_updates_cache_and_runs_m5(tmp_path):
     settings = Settings(
         _env_file=None,
-        bridge_dir=tmp_path / "bridge",
+        mt5_common_files_dir=tmp_path / "bridge",
         ml_models_dir=tmp_path / "models",
         require_killzone=False,
         ml_m15_bars=650,
@@ -208,7 +208,7 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
 
     settings = Settings(
         _env_file=None,
-        bridge_dir=tmp_path / "bridge",
+        mt5_common_files_dir=tmp_path / "bridge",
         ml_models_dir=tmp_path / "models",
         require_killzone=False,
     )
@@ -371,5 +371,191 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     assert sig_halt is not None
     assert sig_halt.trade_allowed is False
     assert "daily loss halt" in sig_halt.reason.lower()
+
+
+def _make_df(rows: list[tuple[float, float, float, float]], step: int = 900, start: int = 1790000000) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "t": [start + i * step for i in range(len(rows))],
+            "o": [r[0] for r in rows],
+            "h": [r[1] for r in rows],
+            "l": [r[2] for r in rows],
+            "c": [r[3] for r in rows],
+            "v": [250.0 for _ in rows],
+        }
+    )
+
+
+def test_v3_smc_gate_trend_midrange_and_counter_trend() -> None:
+    from python.src.smc import evaluate_smc_ml_gate
+
+    # 1) Mid-range chop (~P/D 0.46) with no Bearish OB / FVG / Sweep within 1.5*ATR -> must block SHORT
+    mid_rows: list[tuple[float, float, float, float]] = [
+        (3650.0 + i * 0.5, 3651.0 + i * 0.5, 3649.5 + i * 0.5, 3650.4 + i * 0.5)
+        for i in range(25)
+    ]
+    # Clean peak at 3670.0 (bar 27), steady overlapping decline to swing low 3645.0 (bar 33), then gentle bounce to 3656.5
+    mid_rows.extend([
+        (3662.5, 3666.0, 3662.0, 3665.5),  # 25
+        (3665.5, 3668.5, 3665.0, 3668.0),  # 26
+        (3668.0, 3670.0, 3667.5, 3667.6),  # 27 swing high = 3670.0
+        (3667.6, 3667.8, 3663.0, 3663.5),  # 28
+        (3663.5, 3664.0, 3658.5, 3659.0),  # 29 (bearish candle -> no OB)
+        (3659.0, 3659.5, 3654.0, 3654.5),  # 30
+        (3654.5, 3655.0, 3649.0, 3649.5),  # 31
+        (3649.5, 3650.0, 3646.5, 3647.0),  # 32
+        (3647.0, 3647.5, 3645.0, 3647.2),  # 33 swing low = 3645.0
+        (3647.2, 3650.0, 3647.0, 3649.5),  # 34
+        (3649.5, 3652.0, 3649.0, 3651.8),  # 35
+        (3651.8, 3654.2, 3651.5, 3654.0),  # 36
+        (3654.0, 3656.0, 3653.8, 3655.5),  # 37
+        (3655.5, 3657.0, 3655.0, 3656.5),  # 38 (close 3656.5 -> P/D = 0.46)
+    ])
+    mid_df = _make_df(mid_rows)
+    res_mid = evaluate_smc_ml_gate("SHORT", mid_df, None, prob=0.46, opp_prob=0.38, atr_m15=2.0)
+    assert res_mid.allowed is False
+    assert res_mid.path == "blocked_no_zone"
+
+    # 2) Bearish H1 trend (zigzag LH/LL) + Bearish M15 OB pullback right below OB -> must allow inst_trend
+    trend_rows: list[tuple[float, float, float, float]] = [
+        (3680.0 - i * 0.5, 3681.0 - i * 0.5, 3679.0 - i * 0.5, 3679.6 - i * 0.5)
+        for i in range(32)
+    ]
+    trend_rows[24] = (3665.0, 3667.0, 3664.8, 3666.8)  # bullish candle = Bearish OB [3664.8 - 3667.0]
+    trend_rows[25] = (3666.5, 3666.6, 3656.0, 3657.0)  # bearish impulse
+    trend_rows[26] = (3657.0, 3657.5, 3652.0, 3653.0)
+    for k in range(27, 32):
+        trend_rows[k] = (3661.0 + (k - 27) * 0.6, 3662.2 + (k - 27) * 0.6, 3660.5 + (k - 27) * 0.6, 3661.8 + (k - 27) * 0.6)
+    h1_bear_closes = [
+        3700, 3705, 3710, 3704, 3696, 3688, 3680, 3686, 3692, 3695, 3690, 3682, 3674, 3665, 3655, 3662, 3668, 3673
+    ]
+    h1_bear_df = _make_df(
+        [(c - 1.0, c + 1.5, c - 1.5, c) for c in h1_bear_closes],
+        step=3600,
+    )
+    trend_df = _make_df(trend_rows)
+    res_trend = evaluate_smc_ml_gate("SHORT", trend_df, h1_bear_df, prob=0.45, opp_prob=0.36, atr_m15=3.0)
+    assert res_trend.allowed is True
+    assert res_trend.path == "inst_trend"
+    assert "BearOB" in res_trend.factors
+
+    # 3) Bullish HTF uptrend (HH/HL) + extreme Premium + BSL sweep at top:
+    #    Strong edge (margin=0.05) allowed as inst_counter; weak edge (margin=0.01) blocked!
+    bull_rows: list[tuple[float, float, float, float]] = [
+        (3600.0 + i * 2.0, 3601.5 + i * 2.0, 3599.0 + i * 2.0, 3601.2 + i * 2.0)
+        for i in range(35)
+    ]
+    bull_rows[29] = (3662.0, 3666.0, 3661.0, 3664.0)
+    bull_rows[30] = (3664.0, 3664.5, 3658.0, 3659.0)
+    bull_rows[31] = (3659.0, 3663.0, 3658.5, 3662.0)
+    bull_rows[32] = (3662.0, 3668.5, 3661.5, 3664.2)  # swept 3666.0 and closed below
+    bull_rows[33] = (3664.2, 3665.0, 3662.0, 3663.5)
+    bull_rows[34] = (3663.5, 3664.8, 3662.8, 3664.0)
+    bull_df = _make_df(bull_rows)
+    h1_bull_closes = [
+        3580, 3588, 3595, 3590, 3585, 3594, 3604, 3615, 3608, 3602, 3614, 3628, 3642, 3652, 3660, 3656, 3662, 3664
+    ]
+    h1_bull_df = _make_df(
+        [(c - 1.0, c + 1.5, c - 1.5, c) for c in h1_bull_closes],
+        step=3600,
+    )
+    res_ct_ok = evaluate_smc_ml_gate("SHORT", bull_df, h1_bull_df, prob=0.45, opp_prob=0.40, atr_m15=3.0)
+    assert res_ct_ok.allowed is True
+    assert res_ct_ok.path == "inst_counter"
+    assert "BSL_Sweep" in res_ct_ok.factors
+
+    res_ct_weak = evaluate_smc_ml_gate("SHORT", bull_df, h1_bull_df, prob=0.41, opp_prob=0.40, atr_m15=3.0)
+    assert res_ct_weak.allowed is False
+    assert res_ct_weak.path == "blocked_counter_margin"
+
+
+def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None:
+    from unittest.mock import patch
+    from python.src.ml_trainer import TrainedBundle
+    from python.src.schemas import MlMetricsSummary
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        require_killzone=False,
+        ml_smc_gate_enabled=True,
+        ml_off_killzone_threshold_boost=0.04,
+    )
+    m15_df = _bars(350, 900)
+    m5_df = _bars(500, 300)
+
+    class _ConstProbModel:
+        def __init__(self, p1: float) -> None:
+            self.p1 = p1
+
+        def predict_proba(self, X: np.ndarray) -> np.ndarray:
+            n = len(X)
+            return np.column_stack([np.full(n, 1.0 - self.p1), np.full(n, self.p1)])
+
+    class _FakeRegime:
+        def predict_proba_causal(self, X: np.ndarray):
+            n = len(X)
+            probs = np.tile(np.array([[0.2, 0.2, 0.6]]), (n, 1))
+            return probs, ["VOLATILE"] * n
+
+    def _make_runner(p_short: float) -> MlSignalRunner:
+        runner = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
+        runner._bundles["M15_PRECISION"] = TrainedBundle(
+            mode="M15_PRECISION",
+            feature_cols=[],
+            regime_model=_FakeRegime(),  # type: ignore[arg-type]
+            xgb_long=_ConstProbModel(0.20),
+            xgb_short=_ConstProbModel(p_short),
+            threshold=0.40,
+            metrics=MlMetricsSummary(
+                mode="M15_PRECISION",
+                trained_at_unix=1795816809,
+                oos_trades=40,
+                oos_win_rate=0.65,
+                oos_profit_factor=1.80,
+                oos_net_pnl_usd=300.0,
+                chosen_threshold=0.40,
+                verified_for_live=True,
+            ),
+        )
+        return runner
+
+    from python.src.smc import SmcMlGateResult
+
+    pass_gate = SmcMlGateResult(
+        allowed=True, path="inst_trend", reason="SMC OK [Trend]: test", h1_trend="BEARISH", h1_pd=0.60, m15_trend="BEARISH", m15_pd=0.55, factors=("BearOB",)
+    )
+    veto_gate = SmcMlGateResult(
+        allowed=False, path="blocked_no_zone", reason="SMC Veto [blocked_no_zone]: test", h1_trend="BEARISH", h1_pd=0.45, m15_trend="RANGING", m15_pd=0.36, factors=()
+    )
+
+    kz_time = datetime(2026, 11, 30, 13, 30, tzinfo=timezone.utc)   # NY Overlap Kill Zone
+    off_time = datetime(2026, 11, 30, 4, 0, tzinfo=timezone.utc)   # Asian Off-Killzone
+
+    # Case 1: P(S)=0.42 passes Kill Zone (th=0.40), blocked in Asian Off-Killzone (th=0.44)
+    r_mid_prob = _make_runner(0.42)
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
+        pred_kz, _ = r_mid_prob.predict_mode("M15_PRECISION", now_utc=kz_time)
+        assert pred_kz.threshold == 0.40
+        assert pred_kz.order_intent == "MARKET_SELL"
+
+        pred_off, _ = r_mid_prob.predict_mode("M15_PRECISION", now_utc=off_time)
+        assert pred_off.threshold == 0.44
+        assert pred_off.order_intent == "NONE"
+
+    # Case 2: P(S)=0.46 passes Asian Off-Killzone ML threshold (0.44), but SMC Veto blocks entry cleanly
+    r_high_prob = _make_runner(0.46)
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=veto_gate):
+        pred_veto, _ = r_high_prob.predict_mode("M15_PRECISION", now_utc=off_time)
+        assert pred_veto.threshold == 0.44
+        assert pred_veto.order_intent == "NONE"
+        assert "SMC Veto" in pred_veto.reason
+
+    # Case 3: P(S)=0.46 in Asian Off-Killzone + SMC OK executes MARKET_SELL
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
+        pred_ok, _ = r_high_prob.predict_mode("M15_PRECISION", now_utc=off_time)
+        assert pred_ok.order_intent == "MARKET_SELL"
+        assert "SMC OK" in pred_ok.reason
 
 
