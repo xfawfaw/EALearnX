@@ -1128,50 +1128,98 @@ void ProcessAiSignal()
   }
 
 //+------------------------------------------------------------------+
-//| Helper: Serialize last 20 closed EA deals for exact PnL sync     |
+//| Helper: Serialize last 20 closed positions (7d, magic EA or 0)   |
 //+------------------------------------------------------------------+
 string BuildClosedDealsJson()
   {
    datetime to_t   = TimeCurrent();
-   datetime from_t = to_t - 86400;
+   datetime from_t = to_t - 7 * 86400;
    if(!HistorySelect(from_t, to_t))
       return "[]";
 
-   string out = "[";
+   long   pos_ids[];
+   string pos_sides[];
+   double pos_vols[];
+   double pos_prices[];
+   double pos_pnls[];
+   long   pos_times[];
+   int    pos_count = 0;
+
    int total = HistoryDealsTotal();
-   int added = 0;
-   for(int i = total - 1; i >= 0 && added < 20; i--)
+   for(int i = total - 1; i >= 0; i--)
      {
       ulong deal_t = HistoryDealGetTicket(i);
       if(deal_t == 0)
          continue;
       if(HistoryDealGetString(deal_t, DEAL_SYMBOL) != _Symbol)
          continue;
-      if(HistoryDealGetInteger(deal_t, DEAL_MAGIC) != InpMagicNumber)
+      long d_magic = HistoryDealGetInteger(deal_t, DEAL_MAGIC);
+      if(d_magic != InpMagicNumber && d_magic != 0)
          continue;
       long entry_mode = HistoryDealGetInteger(deal_t, DEAL_ENTRY);
       if(entry_mode != DEAL_ENTRY_OUT && entry_mode != DEAL_ENTRY_INOUT)
          continue;
 
-      long dtype = HistoryDealGetInteger(deal_t, DEAL_TYPE);
-      string orig_side = (dtype == DEAL_TYPE_SELL) ? "BUY" : "SELL";
       long pos_id = HistoryDealGetInteger(deal_t, DEAL_POSITION_ID);
-      double net_pnl = HistoryDealGetDouble(deal_t, DEAL_PROFIT)
-                     + HistoryDealGetDouble(deal_t, DEAL_SWAP)
-                     + HistoryDealGetDouble(deal_t, DEAL_COMMISSION);
+      if(pos_id <= 0)
+         continue;
 
-      if(added > 0)
+      long   dtype     = HistoryDealGetInteger(deal_t, DEAL_TYPE);
+      string orig_side = (dtype == DEAL_TYPE_SELL) ? "BUY" : "SELL";
+      double vol       = HistoryDealGetDouble(deal_t, DEAL_VOLUME);
+      double px        = HistoryDealGetDouble(deal_t, DEAL_PRICE);
+      long   dtime     = HistoryDealGetInteger(deal_t, DEAL_TIME);
+      double net_pnl   = HistoryDealGetDouble(deal_t, DEAL_PROFIT)
+                       + HistoryDealGetDouble(deal_t, DEAL_SWAP)
+                       + HistoryDealGetDouble(deal_t, DEAL_COMMISSION);
+
+      int found = -1;
+      for(int k = 0; k < pos_count; k++)
+        {
+         if(pos_ids[k] == pos_id)
+           {
+            found = k;
+            break;
+           }
+        }
+      if(found >= 0)
+        {
+         pos_vols[found] += vol;
+         pos_pnls[found] += net_pnl;
+         if(dtime > pos_times[found])
+           {
+            pos_times[found]  = dtime;
+            pos_prices[found] = px;
+           }
+        }
+      else if(pos_count < 20)
+        {
+         int idx = pos_count;
+         pos_count++;
+         ArrayResize(pos_ids, pos_count);
+         ArrayResize(pos_sides, pos_count);
+         ArrayResize(pos_vols, pos_count);
+         ArrayResize(pos_prices, pos_count);
+         ArrayResize(pos_pnls, pos_count);
+         ArrayResize(pos_times, pos_count);
+         pos_ids[idx]    = pos_id;
+         pos_sides[idx]  = orig_side;
+         pos_vols[idx]   = vol;
+         pos_prices[idx] = px;
+         pos_pnls[idx]   = net_pnl;
+         pos_times[idx]  = dtime;
+        }
+     }
+
+   string out = "[";
+   for(int k = 0; k < pos_count; k++)
+     {
+      if(k > 0)
          out += ",";
       out += StringFormat(
          "{\"pos_id\":%I64d,\"side\":\"%s\",\"volume\":%.2f,\"close_price\":%.2f,\"net_pnl\":%.2f,\"closed_at\":%I64d}",
-         pos_id,
-         orig_side,
-         HistoryDealGetDouble(deal_t, DEAL_VOLUME),
-         HistoryDealGetDouble(deal_t, DEAL_PRICE),
-         net_pnl,
-         HistoryDealGetInteger(deal_t, DEAL_TIME)
+         pos_ids[k], pos_sides[k], pos_vols[k], pos_prices[k], pos_pnls[k], pos_times[k]
       );
-      added++;
      }
    out += "]";
    return out;
