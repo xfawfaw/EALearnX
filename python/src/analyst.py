@@ -564,6 +564,12 @@ class GoldAnalyst:
         )
 
         now_unix = int(time.time())
+        if validated_decision.order_intent != "NONE":
+            score_norm = max(0.0, min(1.0, (c_score - 4) * 0.5))
+            conf_norm = max(0.0, min(1.0, (validated_decision.confidence - 0.70) / 0.25))
+            lot_scale = round(min(1.0, 0.5 * score_norm + 0.5 * conf_norm), 3)
+        else:
+            lot_scale = 0.0
         signal = EaSignalPayload(
             signal_id=uuid.uuid4().hex[:12],
             generated_at_unix=now_unix,
@@ -575,6 +581,7 @@ class GoldAnalyst:
             sl_price=round(validated_decision.sl_price, 2),
             tp_price=round(validated_decision.tp_price, 2),
             confidence=round(validated_decision.confidence, 3),
+            lot_scale=lot_scale,
             blackout_until_unix=blackout_until_unix,
             reason=validated_decision.reason[:140],
         )

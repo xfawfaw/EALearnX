@@ -524,7 +524,10 @@ def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None
     from python.src.smc import SmcMlGateResult
 
     pass_gate = SmcMlGateResult(
-        allowed=True, path="inst_trend", reason="SMC OK [Trend]: test", h1_trend="BEARISH", h1_pd=0.60, m15_trend="BEARISH", m15_pd=0.55, factors=("BearOB",)
+        allowed=True, path="inst_trend", reason="SMC OK [Trend]: test", h1_trend="BEARISH", h1_pd=0.60, m15_trend="BEARISH", m15_pd=0.55, factors=("BearOB",), confluence_score=0.35
+    )
+    high_gate = SmcMlGateResult(
+        allowed=True, path="inst_trend", reason="SMC OK [Trend]: high", h1_trend="BEARISH", h1_pd=0.72, m15_trend="BEARISH", m15_pd=0.68, factors=("BearOB", "BearFVG", "NearBSL"), confluence_score=1.0
     )
     veto_gate = SmcMlGateResult(
         allowed=False, path="blocked_no_zone", reason="SMC Veto [blocked_no_zone]: test", h1_trend="BEARISH", h1_pd=0.45, m15_trend="RANGING", m15_pd=0.36, factors=()
@@ -543,6 +546,7 @@ def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None
         pred_off, _ = r_mid_prob.predict_mode("M15_PRECISION", now_utc=off_time)
         assert pred_off.threshold == 0.44
         assert pred_off.order_intent == "NONE"
+        assert pred_off.lot_scale == 0.0
 
     # Case 2: P(S)=0.46 passes Asian Off-Killzone ML threshold (0.44), but SMC Veto blocks entry cleanly
     r_high_prob = _make_runner(0.46)
@@ -552,10 +556,17 @@ def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None
         assert pred_veto.order_intent == "NONE"
         assert "SMC Veto" in pred_veto.reason
 
-    # Case 3: P(S)=0.46 in Asian Off-Killzone + SMC OK executes MARKET_SELL
+    # Case 3: P(S)=0.46 in Asian Off-Killzone + SMC OK executes MARKET_SELL, high confluence yields larger lot_scale
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
         pred_ok, _ = r_high_prob.predict_mode("M15_PRECISION", now_utc=off_time)
         assert pred_ok.order_intent == "MARKET_SELL"
         assert "SMC OK" in pred_ok.reason
+        assert 0.0 < pred_ok.lot_scale < 0.6
+
+    r_top_prob = _make_runner(0.62)
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=high_gate):
+        pred_top, _ = r_top_prob.predict_mode("M15_PRECISION", now_utc=kz_time)
+        assert pred_top.lot_scale > pred_ok.lot_scale
+        assert pred_top.lot_scale >= 0.90
 
 

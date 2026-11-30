@@ -84,6 +84,7 @@ class EaSignalPayload(BaseModel):
     tp1_price: float = 0.0
     trail_atr_usd: float = 0.0
     confidence: float = 0.0
+    lot_scale: float = Field(default=0.0, ge=0.0, le=1.0)
     blackout_until_unix: int = 0
     reason: str = ""
     max_hold_until_unix: int = Field(default=0, ge=0)
@@ -124,6 +125,7 @@ class MlPrediction(BaseModel):
     tp1_price: float = 0.0
     trail_atr_usd: float = 0.0
     max_hold_until_unix: int = Field(default=0, ge=0)
+    lot_scale: float = Field(default=0.0, ge=0.0, le=1.0)
     reason: str = ""
     verified_for_live: bool = False
 

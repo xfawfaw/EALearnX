@@ -68,8 +68,8 @@ class Settings(BaseSettings):
     ml_poll_interval_seconds: int = Field(default=15, ge=1, le=300)
     ml_retrain_hour_utc: int = Field(default=22, ge=0, le=23)
     ml_max_sl_usd: float = Field(default=15.0, gt=0.0)
-    ml_cent_lot_min: float = Field(default=0.16, gt=0.0)
-    ml_cent_lot_max: float = Field(default=0.25, gt=0.0)
+    ml_cent_lot_min: float = Field(default=0.24, gt=0.0)
+    ml_cent_lot_max: float = Field(default=0.40, gt=0.0)
     ml_smc_gate_enabled: bool = True
     ml_off_killzone_threshold_boost: float = Field(default=0.04, ge=0.0, le=0.30)
 

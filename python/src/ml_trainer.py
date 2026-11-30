@@ -543,19 +543,22 @@ def _fit_calibrated_xgb(
     y_val: np.ndarray,
     random_state: int = 42,
 ) -> Any:
-    """Train XGBClassifier and wrap with calibrated probability estimation."""
+    """Train regularized XGBClassifier with isotonic calibration and collapse guard."""
     unique_train = np.unique(y_train)
     if len(unique_train) < 2:
         dummy = DummyClassifier(strategy="prior")
         dummy.fit(X_train, y_train)
         return CalibratedModelWrapper(dummy, default_class=int(unique_train[0]))
 
+    large_sample = len(X_train) >= 400
     xgb = XGBClassifier(
-        n_estimators=200,
-        max_depth=4,
-        learning_rate=0.05,
-        subsample=0.8,
-        colsample_bytree=0.8,
+        n_estimators=150,
+        max_depth=3,
+        min_child_weight=25 if large_sample else 5,
+        reg_lambda=8.0 if large_sample else 2.0,
+        learning_rate=0.03 if large_sample else 0.05,
+        subsample=0.75 if large_sample else 0.8,
+        colsample_bytree=0.75 if large_sample else 0.8,
         eval_metric="logloss",
         random_state=random_state,
         n_jobs=-1,
@@ -566,16 +569,29 @@ def _fit_calibrated_xgb(
     if len(unique_val) < 2:
         return CalibratedModelWrapper(xgb)
 
-    try:
-        calibrated = CalibratedClassifierCV(
-            FrozenEstimator(xgb),
-            method="sigmoid",
-        )
-        calibrated.fit(X_val, y_val)
-        return CalibratedModelWrapper(calibrated)
-    except Exception as e:
-        logger.warning(f"CalibratedClassifierCV failed: {e}; falling back to uncalibrated XGB.")
-        return CalibratedModelWrapper(xgb)
+    raw_std = float(np.std(xgb.predict_proba(X_val)[:, 1]))
+    methods = ("isotonic", "sigmoid") if len(X_val) >= 100 else ("sigmoid",)
+    for method in methods:
+        try:
+            calibrated = CalibratedClassifierCV(
+                FrozenEstimator(xgb),
+                method=method,
+            )
+            calibrated.fit(X_val, y_val)
+            cal_std = float(np.std(calibrated.predict_proba(X_val)[:, 1]))
+            if cal_std < 0.02 and raw_std >= 0.04:
+                logger.warning(
+                    "CalibratedClassifierCV(%s) collapsed probability spread (std=%.4f vs raw=%.4f); trying fallback.",
+                    method,
+                    cal_std,
+                    raw_std,
+                )
+                continue
+            return CalibratedModelWrapper(calibrated)
+        except Exception as e:
+            logger.warning("CalibratedClassifierCV(%s) failed: %s; trying fallback.", method, e)
+
+    return CalibratedModelWrapper(xgb)
 
 
 def _atomic_dump_joblib(obj: Any, target_path: Path) -> None:

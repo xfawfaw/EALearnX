@@ -43,8 +43,8 @@ input double        InpSAR_HardSL_USD     = 0.0;              // Extra Hard SL i
 input int           InpSAR_FlipCooldownSec= 15;               // Post-close cooldown before next entry (sec)
 
 input group "=== Risk & Exness Safety ==="
-input double InpRiskPercent         = 5.0;           // Risk per trade (% of equity; 5.0% sizes 0.16-0.25 Cent lot on 4,500 USC)
-input double InpMaxLotSize          = 0.25;          // Hard max lot cap (0.25 Cent lot for Rp 800k / 4,500 USC account)
+input double InpRiskPercent         = 8.0;           // Risk per trade (% of equity fallback when lot_scale unset)
+input double InpMaxLotSize          = 0.40;          // Hard max lot cap (0.40 Cent lot at 100% confluence)
 input double InpMaxSpreadUSD        = 0.60;          // Max allowed spread in USD (e.g. 0.60 = 60 cents)
 input double InpMaxDailyLossPct     = 20.0;          // Daily max loss halt (% of day start equity)
 input int    InpMaxOpenPositions    = 4;             // Max concurrent unheld BE-locked pyramid positions (B2: up to 4)
@@ -61,7 +61,7 @@ input double InpTrailingStepUSD     = 1.00;          // Min step before modifyin
 
 input group "=== Variant E: 0.02 Split TP1/TP2 + Post-TP1 Runner Trail ==="
 input bool   InpUsePartialTP        = true;          // Enable 50% partial close at TP1 + BE + breathing ATR runner trail
-input double InpMinSplitLot         = 0.16;          // Minimum lot when Partial TP is enabled (splits 0.08 + 0.08 Cent lot)
+input double InpMinSplitLot         = 0.24;          // Minimum lot floor (0.24 Cent lot; scales 0.24-0.40 by confluence)
 input double InpPostTP1_BE_USD      = 0.30;          // BE profit lock buffer (+USD) immediately after TP1 hits
 input double InpRunnerTrailStepUSD  = 0.25;          // Min SL ratchet step while trailing runner after TP1 (USD)
 
@@ -223,12 +223,22 @@ double ClampLotWithMargin(const double raw_lots, const double entry_price, const
   }
 
 //+------------------------------------------------------------------+
-//| Helper: Deterministic lot sizing from SL distance & equity risk  |
+//| Helper: Deterministic lot sizing (confluence range or SL risk)   |
 //+------------------------------------------------------------------+
-double CalculateLotSize(const double entry_price, const double sl_price, const ENUM_ORDER_TYPE order_type)
+double CalculateLotSize(const double entry_price, const double sl_price, const ENUM_ORDER_TYPE order_type, const double lot_scale = -1.0)
   {
    if(InpLotMode == LOT_FIXED && InpFixedLot > 0.0)
       return ClampLotWithMargin(InpFixedLot, entry_price, order_type);
+
+   if(lot_scale >= 0.0)
+     {
+      double clamped_scale = MathMax(0.0, MathMin(1.0, lot_scale));
+      double range_min     = (InpMinSplitLot > 0.0) ? InpMinSplitLot : SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+      if(range_min <= 0.0) range_min = 0.01;
+      double range_max     = MathMax(range_min, InpMaxLotSize);
+      double scaled_lots   = range_min + clamped_scale * (range_max - range_min);
+      return ClampLotWithMargin(scaled_lots, entry_price, order_type);
+     }
 
    double sl_dist = MathAbs(entry_price - sl_price);
    if(sl_dist <= _Point)
@@ -884,7 +894,7 @@ void ProcessAiSignal()
    long gen_at = 0;
    long expires_at = 0;
    long max_hold_until = 0;
-   double limit_price = 0.0, sl_price = 0.0, tp_price = 0.0, tp1_price = 0.0, trail_atr_usd = 0.0;
+   double limit_price = 0.0, sl_price = 0.0, tp_price = 0.0, tp1_price = 0.0, trail_atr_usd = 0.0, lot_scale = -1.0;
 
    JsonGetString(json, "order_intent", intent, "NONE");
    JsonGetBool(json, "trade_allowed", trade_allowed, false);
@@ -896,6 +906,7 @@ void ProcessAiSignal()
    JsonGetDouble(json, "tp_price", tp_price, 0.0);
    JsonGetDouble(json, "tp1_price", tp1_price, 0.0);
    JsonGetDouble(json, "trail_atr_usd", trail_atr_usd, 0.0);
+   JsonGetDouble(json, "lot_scale", lot_scale, -1.0);
 
    if(gen_at > 0 && gen_at <= GetLastExecutedSigTs())
      {
@@ -1016,7 +1027,7 @@ void ProcessAiSignal()
         }
 
       ENUM_ORDER_TYPE otype = is_buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
-      double lots = CalculateLotSize(entry, sl_price, otype);
+      double lots = CalculateLotSize(entry, sl_price, otype, lot_scale);
       if(lots <= 0.0)
         {
          Print("[EA-LearningX] Lot calculation returned 0 (check margin/SL).");
@@ -1095,7 +1106,7 @@ void ProcessAiSignal()
         }
 
       ENUM_ORDER_TYPE otype = is_buy_limit ? ORDER_TYPE_BUY_LIMIT : ORDER_TYPE_SELL_LIMIT;
-      double lots = CalculateLotSize(limit_price, sl_price, otype);
+      double lots = CalculateLotSize(limit_price, sl_price, otype, lot_scale);
       if(lots <= 0.0)
         {
          Print("[EA-LearningX] Lot calculation returned 0 for pending order.");

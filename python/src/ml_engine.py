@@ -127,6 +127,7 @@ class MlSignalRunner:
                 short_ok = False
                 alignment_notes.append(f"SELL vetoed by M15 HTF trend ({htf_diff:+.2f})")
 
+        smc_conf = 0.5
         if self.settings.ml_smc_gate_enabled and (long_ok or short_ok):
             h1_df: pd.DataFrame | None = None
             try:
@@ -145,6 +146,7 @@ class MlSignalRunner:
                 )
                 if not smc_gate.allowed:
                     long_ok = False
+                smc_conf = smc_gate.confluence_score
                 alignment_notes.append(smc_gate.reason)
             elif short_ok:
                 smc_gate = evaluate_smc_ml_gate(
@@ -152,6 +154,7 @@ class MlSignalRunner:
                 )
                 if not smc_gate.allowed:
                     short_ok = False
+                smc_conf = smc_gate.confluence_score
                 alignment_notes.append(smc_gate.reason)
 
         order_intent: OrderIntent = "NONE"
@@ -159,6 +162,13 @@ class MlSignalRunner:
             order_intent = "MARKET_BUY"
         elif short_ok:
             order_intent = "MARKET_SELL"
+
+        if order_intent != "NONE":
+            win_prob = prob_long if long_ok else prob_short
+            ml_edge = min(1.0, max(0.0, (win_prob - threshold) / 0.15))
+            lot_scale = round(max(0.0, min(1.0, 0.60 * smc_conf + 0.40 * ml_edge)), 3)
+        else:
+            lot_scale = 0.0
 
         bid, ask, _ = self.mt5_feed.fetch_tick_spread()
         close_px = float(features_df["close"].iloc[-1])
@@ -215,6 +225,7 @@ class MlSignalRunner:
             tp1_price=tp1_price,
             trail_atr_usd=trail_atr_usd,
             max_hold_until_unix=max_hold_until,
+            lot_scale=lot_scale,
             reason=" | ".join(reason_parts),
             verified_for_live=bool(bundle.metrics.verified_for_live),
         )
@@ -339,6 +350,7 @@ class MlSignalRunner:
             tp1_price=tp1_price,
             trail_atr_usd=pred.trail_atr_usd,
             confidence=round(max(pred.prob_long, pred.prob_short), 3),
+            lot_scale=pred.lot_scale,
             blackout_until_unix=blackout_until,
             max_hold_until_unix=pred.max_hold_until_unix if trade_allowed else 0,
             strategy_mode=mode,
@@ -386,6 +398,7 @@ class MlSignalRunner:
             tp1_price=pred.tp1_price,
             trail_atr_usd=pred.trail_atr_usd,
             confidence=round(max(pred.prob_long, pred.prob_short), 3),
+            lot_scale=pred.lot_scale,
             blackout_until_unix=0,
             max_hold_until_unix=max_hold,
             strategy_mode=pred.mode,

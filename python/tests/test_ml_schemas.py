@@ -77,5 +77,7 @@ def test_ml_models_and_settings_defaults(tmp_path):
     assert s.ml_poll_interval_seconds == 15
     assert s.ml_retrain_hour_utc == 22
     assert s.ml_max_sl_usd == 15.0
-    assert s.ml_cent_lot_min == 0.16
-    assert s.ml_cent_lot_max == 0.25
+    assert s.ml_cent_lot_min == 0.24
+    assert s.ml_cent_lot_max == 0.40
+    assert s.ml_smc_gate_enabled is True
+    assert s.ml_off_killzone_threshold_boost == 0.04

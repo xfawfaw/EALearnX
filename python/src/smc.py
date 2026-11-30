@@ -409,6 +409,7 @@ class SmcMlGateResult:
     m15_trend: str
     m15_pd: float
     factors: tuple[str, ...] = ()
+    confluence_score: float = 0.0
 
 
 def df_to_ohlcv_bars(df: pd.DataFrame) -> list[OhlcvBar]:
@@ -543,6 +544,15 @@ def evaluate_smc_ml_gate(
     v3_counter = pd_extreme and (zone_ok or sweep_or_choch) and (margin >= 0.02)
 
     struct_tag = f"H1={s_h1.trend}(P/D={h1_pd:.2f}) M15={s_m15.trend}(P/D={m15_pd:.2f})"
+    dual_tf_aligned = (
+        (s_h1.trend == "BULLISH" and s_m15.trend == "BULLISH")
+        if side == "LONG"
+        else (s_h1.trend == "BEARISH" and s_m15.trend == "BEARISH")
+    )
+    factor_pts = 0.0 if len(factors) <= 1 else (0.35 if len(factors) == 2 else 0.65)
+    align_pts = 0.35 if (dual_tf_aligned or (v3_counter and sweep)) else (0.15 if v3_counter else 0.0)
+    smc_conf = round(max(0.0, min(1.0, factor_pts + align_pts)), 3)
+
     if v3_trend:
         return SmcMlGateResult(
             allowed=True,
@@ -553,6 +563,7 @@ def evaluate_smc_ml_gate(
             m15_trend=s_m15.trend,
             m15_pd=m15_pd,
             factors=tuple(factors),
+            confluence_score=smc_conf,
         )
     if v3_counter:
         return SmcMlGateResult(
@@ -564,6 +575,7 @@ def evaluate_smc_ml_gate(
             m15_trend=s_m15.trend,
             m15_pd=m15_pd,
             factors=tuple(factors),
+            confluence_score=smc_conf,
         )
 
     if pd_extreme and (zone_ok or sweep_or_choch) and margin < 0.02:

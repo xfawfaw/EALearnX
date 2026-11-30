@@ -1198,6 +1198,9 @@ class TelegramController:
 
         self.journal.record_ml_signal(pred, sig, evaluate_session().session_name)
         market = self.bridge.read_market_context()
+        c_min = self.settings.ml_cent_lot_min
+        c_max = self.settings.ml_cent_lot_max
+        est_lot = round(c_min + max(0.0, min(1.0, sig.lot_scale)) * max(0.0, c_max - c_min), 2)
         if sig.trade_allowed:
             side_dot = "▲ BUY" if sig.order_intent == "MARKET_BUY" else "▼ SELL"
             sl_d = abs(pred.entry_price - sig.sl_price) if sig.sl_price > 0 else 0.0
@@ -1207,7 +1210,7 @@ class TelegramController:
             lines = [
                 f"<b>{side_dot} · {pred.mode}</b>  <code>{pred.timeframe}</code>",
                 "──────────────────",
-                f"<b>ENTRY</b>   <code>{pred.entry_price:.2f}</code>",
+                f"<b>ENTRY</b>   <code>{pred.entry_price:.2f}</code>  ·  <b>LOT</b> <code>{est_lot:.2f}</code> <i>({sig.lot_scale:.0%})</i>",
                 f"<b>SL</b>      <code>{sig.sl_price:.2f}</code>  <i>(-${sl_d:.2f})</i>",
             ]
             if sig.tp1_price > 0:
@@ -1247,7 +1250,7 @@ class TelegramController:
             msg = (
                 f"<b>◇ APPROVAL REQUIRED ({pred.mode})</b> · <code>{sig.signal_id}</code>\n"
                 "──────────────────\n"
-                f"<code>{pred.timeframe}</code> · <code>HMM {pred.regime}</code> · <b>{pred.order_intent}</b>\n"
+                f"<code>{pred.timeframe}</code> · <code>HMM {pred.regime}</code> · <b>{pred.order_intent}</b> · <b>LOT</b> <code>{est_lot:.2f}</code>\n"
                 f"<b>ENTRY</b> <code>{pred.entry_price:.2f}</code> · <b>SL</b> <code>{pred.sl_price:.2f}</code>{tp1_str} · <b>TP2</b> <code>{pred.tp_price:.2f}</code>\n"
                 f"Prob L=<code>{pred.prob_long:.2f}</code> / S=<code>{pred.prob_short:.2f}</code> <i>(th {pred.threshold:.0%})</i>{smc_line}"
             )
