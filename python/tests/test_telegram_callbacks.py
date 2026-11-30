@@ -309,10 +309,11 @@ def _sample_ml_prediction(mode: str = "M15_PRECISION", verified: bool = True):
 
 def test_strategy_mode_switch_and_unverified_auto_block(tmp_path: Path) -> None:
     settings = Settings(
+        _env_file=None,
         gemini_api_key="test",
         telegram_bot_token="123:test",
         telegram_allowed_user_ids=[5462088246],
-        mt5_files_dir=tmp_path,
+        mt5_common_files_dir=tmp_path,
         default_execution_mode="confirm",
     )
     bridge = Mt5Bridge(tmp_path)

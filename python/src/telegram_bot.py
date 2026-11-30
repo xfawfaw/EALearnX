@@ -295,7 +295,12 @@ class TelegramController:
             )
         return "\n".join(lines)
 
-    def _format_analysis_caption(self, report: AnalysisReport, badge: str) -> str:
+    def _format_analysis_caption(
+        self,
+        report: AnalysisReport,
+        badge: str,
+        ml_prediction: MlPrediction | None = None,
+    ) -> str:
         """Monochrome compact HTML card (fits Telegram 1024-char caption cleanly)."""
         d = report.decision
         s = report.signal
@@ -312,6 +317,14 @@ class TelegramController:
             f"<b>CONF</b>     <code>{conf_bar}</code> <b>{d.confidence:.0%}</b>  |  <b>SCORE</b> <code>{score_bar}</code> <b>{report.confluence_score}/5</b>",
             f"<b>SESSION</b>  <code>{sess_txt}</code>  |  <b>SENT</b> <code>{d.news_sentiment_score:+.2f}</code>",
         ]
+        if ml_prediction is not None:
+            p = ml_prediction
+            c_min, c_max = self.settings.ml_cent_lot_min, self.settings.ml_cent_lot_max
+            est_lot = round(c_min + max(0.0, min(1.0, p.lot_scale)) * max(0.0, c_max - c_min), 2)
+            lot_part = f" · <b>LOT</b> <code>{est_lot:.2f}</code>" if p.order_intent != "NONE" else ""
+            lines.append(
+                f"<b>ENGINE</b>   <code>{p.mode} · {p.order_intent}</code> · L<code>{p.prob_long:.0%}</code>/S<code>{p.prob_short:.0%}</code> (th<code>{p.threshold:.0%}</code>){lot_part}"
+            )
         if d.order_intent != "NONE":
             entry_txt = f"{d.limit_price:.2f}" if d.limit_price > 0 else "MARKET"
             lines.append(
@@ -483,11 +496,14 @@ class TelegramController:
         ])
 
     def _format_ml_models_html(self) -> str:
+        ccy = self._resolve_account_currency()
+        kz_floor = self.settings.ml_killzone_threshold_floor
+        boost = self.settings.ml_off_killzone_threshold_boost
         lines = [
             "<code>┌──────────────────────────┐</code>",
-            "<code>│</code>  <b>ML MODELS · WALK-FWD</b>    <code>│</code>",
+            "<code>│</code>  <b>ML MODELS · V3+B2</b>       <code>│</code>",
             "<code>└──────────────────────────┘</code>",
-            f"<b>ACTIVE</b>  <code>{self.runtime.strategy_mode} (B2)</code>",
+            f"<b>ACTIVE</b>  <code>{self.runtime.strategy_mode} (V3 SMC + B2 · {self.settings.ml_cent_lot_min:.2f}-{self.settings.ml_cent_lot_max:.2f})</code>",
         ]
         for mode_name in ("M15_PRECISION", "M5_INTRADAY"):
             bundle = (
@@ -502,10 +518,12 @@ class TelegramController:
             m = bundle.metrics
             ver_badge = "✓ VERIFIED" if m.verified_for_live else "× UNVERIFIED"
             wr_bar = self._meter_bar(m.oos_win_rate, 8)
+            th_kz = max(m.chosen_threshold, kz_floor)
+            th_off = round(min(0.95, th_kz + boost), 2)
             lines.append(
                 f"\n{tag} <b>{mode_name}</b>  <code>{ver_badge}</code>\n"
                 f"   <code>{wr_bar}</code> <b>{m.oos_win_rate * 100:.1f}%</b> · <code>{m.oos_trades}T</code> · <b>PF {m.oos_profit_factor:.2f}</b>\n"
-                f"   Net <code>${m.oos_net_pnl_usd:+.2f}</code> · Th <code>{m.chosen_threshold:.2f}</code>"
+                f"   Net <code>{self._format_money(m.oos_net_pnl_usd, ccy, signed=True)}</code> · Th <code>{th_kz:.2f}/{th_off:.2f}</code>"
             )
             if m.fail_reason:
                 lines.append(f"   <i>{html.escape(m.fail_reason)}</i>")
@@ -816,7 +834,7 @@ class TelegramController:
                 ml_prediction,
             )
             if chart_png is not None:
-                caption = self._format_analysis_caption(report, header)
+                caption = self._format_analysis_caption(report, header, ml_prediction=ml_prediction)
                 sent_photo = await self._broadcast_photo(
                     context,
                     photo_bytes=chart_png,
@@ -858,11 +876,20 @@ class TelegramController:
         self.runtime.last_report = report
         self.journal.record_analysis(report)
         ml_pred = self.runtime.last_ml_prediction
+        if self.ml_runner is not None:
+            try:
+                ml_pred, _ = await asyncio.to_thread(
+                    self.ml_runner.predict_mode,
+                    self.runtime.strategy_mode,
+                )
+                self.runtime.last_ml_prediction = ml_pred
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Live ML snapshot during analysis failed: %s", exc)
         await self._send_analysis_card(
             context,
             report,
             market,
-            "■ GEMINI MACRO BRIEF · READ-ONLY",
+            f"■ {self.runtime.strategy_mode} + V3 SMC · BRIEF",
             ml_prediction=ml_pred,
         )
 
@@ -1151,13 +1178,16 @@ class TelegramController:
                     if m.verified_for_live
                     else f"× <b>FAILED OOS GATE — Auto blocked / Prior bundle kept</b> (<i>{html.escape(m.fail_reason)}</i>)"
                 )
+                ccy = self._resolve_account_currency()
+                th_kz = max(m.chosen_threshold, self.settings.ml_killzone_threshold_floor)
+                th_off = round(min(0.95, th_kz + self.settings.ml_off_killzone_threshold_boost), 2)
                 await self._broadcast(
                     context,
-                    f"<b>■ ML RETRAIN COMPLETE ({strat})</b>\n"
+                    f"<b>■ ML RETRAIN COMPLETE ({strat} · V3+B2)</b>\n"
                     "──────────────────\n"
                     f"{status_line}\n"
                     f"Trades: <code>{m.oos_trades}</code> · WR: <code>{m.oos_win_rate * 100:.1f}%</code> · PF: <code>{m.oos_profit_factor:.2f}</code>\n"
-                    f"Net: <code>${m.oos_net_pnl_usd:+.2f}</code> · Th: <code>{m.chosen_threshold:.2f}</code>",
+                    f"Net ({self.settings.ml_cent_lot_min:.2f}-{self.settings.ml_cent_lot_max:.2f}): <code>{self._format_money(m.oos_net_pnl_usd, ccy, signed=True)}</code> · Th: <code>{th_kz:.2f}/{th_off:.2f}</code>",
                     reply_markup=self._ml_models_keyboard(),
                 )
             except Exception as exc:  # noqa: BLE001

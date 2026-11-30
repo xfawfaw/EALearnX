@@ -185,6 +185,9 @@ def test_runner_retrain_mode_updates_cache_and_runs_m5(tmp_path):
         require_killzone=False,
         ml_m15_bars=650,
         ml_m5_bars=1000,
+        ml_smc_gate_enabled=False,
+        ml_killzone_threshold_floor=0.0,
+        ml_off_killzone_threshold_boost=0.0,
     )
     m15_df = _bars(700, 900)
     m5_df = _bars(1200, 300)

@@ -29,56 +29,47 @@ def main() -> int:
     try:
         m15_df = feed.fetch_closed_bars("M15", settings.ml_m15_bars)
         m5_df = feed.fetch_closed_bars("M5", settings.ml_m5_bars)
+        h1_df = feed.fetch_closed_bars("H1", 2000)
     except Exception as exc:  # noqa: BLE001
         print(f"ERROR fetching MT5 history ({symbol}): {exc}", file=sys.stderr)
         return 1
     finally:
         feed.shutdown()
 
-    print(f"Symbol: {symbol} | Closed bars: M15={len(m15_df)} | M5={len(m5_df)}")
+    print(f"Symbol: {symbol} | Closed bars: M15={len(m15_df)} | M5={len(m5_df)} | H1={len(h1_df)}")
     print(
-        f"Filters: KillZone={settings.require_killzone} | MaxSL=${settings.ml_max_sl_usd:.2f} | "
-        f"Spread=${settings.ml_spread_cost_usd:.2f}"
+        f"Finalized Rules: V3_SMC={settings.ml_smc_gate_enabled} | Th(KZ/Off)={settings.ml_killzone_threshold_floor:.2f}/{settings.ml_killzone_threshold_floor + settings.ml_off_killzone_threshold_boost:.2f} | "
+        f"B2_Layer=True | Lots={settings.ml_cent_lot_min:.2f}-{settings.ml_cent_lot_max:.2f} | MaxSL=${settings.ml_max_sl_usd:.2f}"
     )
     print(f"Models output dir : {models_dir}")
     print("-" * 78)
 
-    b_m15 = train_and_validate_mode(
-        mode="M15_PRECISION",
-        df=m15_df,
-        htf_df=None,
-        models_dir=models_dir,
-        spread_cost_usd=settings.ml_spread_cost_usd,
-        min_pf=settings.ml_min_profit_factor,
-        min_trades=settings.ml_min_oos_trades,
-        require_killzone=settings.require_killzone,
-        max_sl_usd=settings.ml_max_sl_usd,
-    )
-    b_m5 = train_and_validate_mode(
-        mode="M5_INTRADAY",
-        df=m5_df,
-        htf_df=m15_df,
-        models_dir=models_dir,
-        spread_cost_usd=settings.ml_spread_cost_usd,
-        min_pf=settings.ml_min_profit_factor,
-        min_trades=settings.ml_min_oos_trades,
-        require_killzone=settings.require_killzone,
-        max_sl_usd=settings.ml_max_sl_usd,
-    )
+    common_cfg = {
+        "models_dir": models_dir,
+        "spread_cost_usd": settings.ml_spread_cost_usd,
+        "min_pf": settings.ml_min_profit_factor,
+        "min_trades": settings.ml_min_oos_trades,
+        "require_killzone": settings.require_killzone,
+        "max_sl_usd": settings.ml_max_sl_usd,
+        "h1_df": h1_df,
+        "smc_gate_enabled": settings.ml_smc_gate_enabled,
+        "killzone_threshold_floor": settings.ml_killzone_threshold_floor,
+        "off_killzone_threshold_boost": settings.ml_off_killzone_threshold_boost,
+        "b2_layering": True,
+        "cent_lot_min": settings.ml_cent_lot_min,
+        "cent_lot_max": settings.ml_cent_lot_max,
+    }
+    b_m15 = train_and_validate_mode(mode="M15_PRECISION", df=m15_df, htf_df=None, **common_cfg)
+    b_m5 = train_and_validate_mode(mode="M5_INTRADAY", df=m5_df, htf_df=m15_df, **common_cfg)
 
-    c_min, c_max = settings.ml_cent_lot_min, settings.ml_cent_lot_max
-    c_mid = round((c_min + c_max) / 2.0, 2)
     for b in (b_m15, b_m5):
         m = b.metrics
         status = "VERIFIED" if m.verified_for_live else f"UNVERIFIED ({m.fail_reason})"
-        net_c_min = m.oos_net_pnl_usd * (c_min / 2.0)
-        net_c_mid = m.oos_net_pnl_usd * (c_mid / 2.0)
-        net_c_max = m.oos_net_pnl_usd * (c_max / 2.0)
+        off_th = round(min(0.95, m.chosen_threshold + settings.ml_off_killzone_threshold_boost), 2)
         print(
             f"{m.mode:<15} | OOS Trades={m.oos_trades:<4d} | WR={m.oos_win_rate * 100:5.1f}% | "
-            f"PF={m.oos_profit_factor:5.2f} | Net@0.02Std=${m.oos_net_pnl_usd:+7.2f} | "
-            f"Cent({c_min:.2f}/{c_mid:.2f}/{c_max:.2f})=${net_c_min:+.2f}/${net_c_mid:+.2f}/${net_c_max:+.2f} | "
-            f"Th={m.chosen_threshold:.2f} | {status}"
+            f"PF={m.oos_profit_factor:5.2f} | Net({settings.ml_cent_lot_min:.2f}-{settings.ml_cent_lot_max:.2f})={m.oos_net_pnl_usd:+8.2f} | "
+            f"Th={m.chosen_threshold:.2f}/{off_th:.2f} | {status}"
         )
 
     return 0

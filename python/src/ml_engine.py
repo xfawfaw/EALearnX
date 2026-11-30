@@ -423,30 +423,31 @@ class MlSignalRunner:
 
         def _worker() -> TrainedBundle:
             m15_df = self.mt5_feed.fetch_closed_bars("M15", self.settings.ml_m15_bars)
+            h1_df: pd.DataFrame | None = None
+            if self.settings.ml_smc_gate_enabled:
+                try:
+                    h1_df = self.mt5_feed.fetch_closed_bars("H1", 2000)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("H1 fetch failed during retrain; using M15 fallback: %s", exc)
+            common = {
+                "models_dir": self.settings.ml_models_dir,
+                "spread_cost_usd": self.settings.ml_spread_cost_usd,
+                "min_pf": pf_floor,
+                "min_trades": trades_floor,
+                "require_killzone": self.settings.require_killzone,
+                "max_sl_usd": self.settings.ml_max_sl_usd,
+                "h1_df": h1_df,
+                "smc_gate_enabled": self.settings.ml_smc_gate_enabled,
+                "killzone_threshold_floor": self.settings.ml_killzone_threshold_floor,
+                "off_killzone_threshold_boost": self.settings.ml_off_killzone_threshold_boost,
+                "b2_layering": True,
+                "cent_lot_min": self.settings.ml_cent_lot_min,
+                "cent_lot_max": self.settings.ml_cent_lot_max,
+            }
             if mode == "M5_INTRADAY":
                 m5_df = self.mt5_feed.fetch_closed_bars("M5", self.settings.ml_m5_bars)
-                return train_and_validate_mode(
-                    mode="M5_INTRADAY",
-                    df=m5_df,
-                    htf_df=m15_df,
-                    models_dir=self.settings.ml_models_dir,
-                    spread_cost_usd=self.settings.ml_spread_cost_usd,
-                    min_pf=pf_floor,
-                    min_trades=trades_floor,
-                    require_killzone=self.settings.require_killzone,
-                    max_sl_usd=self.settings.ml_max_sl_usd,
-                )
-            return train_and_validate_mode(
-                mode="M15_PRECISION",
-                df=m15_df,
-                htf_df=None,
-                models_dir=self.settings.ml_models_dir,
-                spread_cost_usd=self.settings.ml_spread_cost_usd,
-                min_pf=pf_floor,
-                min_trades=trades_floor,
-                require_killzone=self.settings.require_killzone,
-                max_sl_usd=self.settings.ml_max_sl_usd,
-            )
+                return train_and_validate_mode(mode="M5_INTRADAY", df=m5_df, htf_df=m15_df, **common)
+            return train_and_validate_mode(mode="M15_PRECISION", df=m15_df, htf_df=None, **common)
 
         candidate = await asyncio.to_thread(_worker)
         # Keep active cache synchronized with disk (preserves prior verified bundle on rejection)

@@ -36,10 +36,11 @@ from python.src.ml_features import FEATURE_COLUMNS, REGIME_COLUMNS, compute_feat
 from python.src.ml_regime import RegimeModel
 from python.src.schemas import MlMetricsSummary, StrategyMode
 from python.src.sessions import evaluate_session
+from python.src.smc import evaluate_smc_ml_gate
 
 logger = logging.getLogger(__name__)
 
-CANDIDATE_THRESHOLDS: tuple[float, ...] = (0.38, 0.40, 0.42, 0.44, 0.46, 0.48, 0.50, 0.55, 0.60, 0.65, 0.70)
+CANDIDATE_THRESHOLDS: tuple[float, ...] = (0.38, 0.40, 0.41, 0.42, 0.44, 0.46, 0.48, 0.50, 0.55, 0.60, 0.65, 0.70)
 
 
 @dataclass(frozen=True)
@@ -484,6 +485,284 @@ def simulate_oos_backtest(
     return trades, round(win_rate, 4), round(profit_factor, 4), round(net_pnl_usd, 4)
 
 
+def _simulate_position_with_be(
+    highs: np.ndarray,
+    lows: np.ndarray,
+    closes: np.ndarray,
+    entry_idx: int,
+    is_long: bool,
+    lot: float,
+    sl_dist: float,
+    tp1_dist: float,
+    tp2_dist: float,
+    trail_dist: float,
+    be_buffer_usd: float,
+    runner_horizon_bars: int,
+    spread_cost_usd: float,
+) -> tuple[float, int | None, int]:
+    """Simulate a single Variant E position returning (net_pnl, be_bar_idx, exit_bar_idx)."""
+    n = len(closes)
+    entry = float(closes[entry_idx])
+    sl = entry - sl_dist if is_long else entry + sl_dist
+    tp1 = entry + tp1_dist if is_long else entry - tp1_dist
+    tp2 = entry + tp2_dist if is_long else entry - tp2_dist
+    rem = lot
+    leg1 = round(lot * 0.5, 2)
+    tp1_done = False
+    be_idx: int | None = None
+    best_px = entry
+    pnl = 0.0
+    end_j = min(n, entry_idx + 1 + runner_horizon_bars)
+    exit_j = max(entry_idx, end_j - 1)
+
+    for j in range(entry_idx + 1, end_j):
+        hi, lo = float(highs[j]), float(lows[j])
+        if is_long:
+            if lo <= sl:
+                pnl += ((sl - entry) - spread_cost_usd) * 100.0 * rem
+                rem = 0.0
+                exit_j = j
+                break
+            if not tp1_done and hi >= tp1:
+                pnl += ((tp1 - entry) - spread_cost_usd) * 100.0 * leg1
+                rem = round(rem - leg1, 4)
+                tp1_done = True
+                be_idx = j
+                sl = entry + be_buffer_usd
+            if rem > 0.0 and hi >= tp2:
+                pnl += ((tp2 - entry) - spread_cost_usd) * 100.0 * rem
+                rem = 0.0
+                exit_j = j
+                break
+            best_px = max(best_px, hi)
+            if tp1_done and trail_dist > 0.0:
+                sl = max(sl, best_px - trail_dist)
+        else:
+            if hi >= sl:
+                pnl += ((entry - sl) - spread_cost_usd) * 100.0 * rem
+                rem = 0.0
+                exit_j = j
+                break
+            if not tp1_done and lo <= tp1:
+                pnl += ((entry - tp1) - spread_cost_usd) * 100.0 * leg1
+                rem = round(rem - leg1, 4)
+                tp1_done = True
+                be_idx = j
+                sl = entry - be_buffer_usd
+            if rem > 0.0 and lo <= tp2:
+                pnl += ((entry - tp2) - spread_cost_usd) * 100.0 * rem
+                rem = 0.0
+                exit_j = j
+                break
+            best_px = min(best_px, lo)
+            if tp1_done and trail_dist > 0.0:
+                sl = min(sl, best_px + trail_dist)
+
+    if rem > 0.0:
+        exit_px = float(closes[exit_j])
+        diff = (exit_px - entry) if is_long else (entry - exit_px)
+        pnl += (diff - spread_cost_usd) * 100.0 * rem
+
+    return round(pnl, 4), be_idx, exit_j
+
+
+def simulate_finalized_oos_backtest(
+    features_df: pd.DataFrame,
+    slice_obj: slice,
+    probs_long: np.ndarray,
+    probs_short: np.ndarray,
+    mode: StrategyMode,
+    base_threshold: float,
+    *,
+    m15_df: pd.DataFrame,
+    h1_df: pd.DataFrame | None = None,
+    spread_cost_usd: float = 0.30,
+    require_killzone: bool = False,
+    max_sl_usd: float = 15.0,
+    smc_gate_enabled: bool = True,
+    killzone_threshold_floor: float = 0.41,
+    off_killzone_threshold_boost: float = 0.04,
+    b2_layering: bool = True,
+    cent_lot_min: float = 0.24,
+    cent_lot_max: float = 0.40,
+    fallback_lot: float = 0.02,
+) -> tuple[int, float, float, float]:
+    """Simulate full finalized strategy (V3 SMC + KZ/Off-KZ threshold + Variant E + B2 Layering)."""
+    start_idx = slice_obj.start or 0
+    stop_idx = slice_obj.stop if slice_obj.stop is not None else len(features_df)
+    n_seg = stop_idx - start_idx
+    if n_seg <= 0:
+        return 0, 0.0, 0.0, 0.0
+
+    spec = MODE_SPECS[mode]
+    highs = features_df["h"].to_numpy(dtype=float)
+    lows = features_df["l"].to_numpy(dtype=float)
+    closes = features_df["c"].to_numpy(dtype=float)
+    atrs = np.maximum(features_df["atr_14"].to_numpy(dtype=float), 0.5)
+    ts_arr = features_df["t"].to_numpy(dtype=np.int64)
+    htf_diff = (
+        features_df["htf_ema_21_50_diff"].to_numpy(dtype=float)
+        if (mode == "M5_INTRADAY" and "htf_ema_21_50_diff" in features_df.columns)
+        else None
+    )
+
+    m15_src = features_df if mode == "M15_PRECISION" else m15_df
+    m15_times = m15_src["t"].to_numpy(dtype=np.int64)
+    m15_atrs = (
+        np.maximum(m15_src["atr_14"].to_numpy(dtype=float), 0.5)
+        if "atr_14" in m15_src.columns
+        else None
+    )
+    h1_times = h1_df["t"].to_numpy(dtype=np.int64) if (h1_df is not None and not h1_df.empty) else None
+
+    kz_base = max(float(base_threshold), float(killzone_threshold_floor))
+    open_positions: list[dict[str, Any]] = []
+    trade_pnls: list[float] = []
+
+    for k in range(n_seg):
+        idx = start_idx + k
+        open_positions = [p for p in open_positions if idx < p["exit_idx"]]
+        if len(open_positions) >= (4 if b2_layering else 1):
+            continue
+        if b2_layering and any(p["be_idx"] is None or idx < p["be_idx"] for p in open_positions):
+            continue
+
+        sl_dist = spec.sl_atr * float(atrs[idx])
+        if max_sl_usd > 0.0 and sl_dist > max_sl_usd:
+            continue
+
+        ts = int(ts_arr[idx])
+        sess = evaluate_session(datetime.fromtimestamp(ts, tz=timezone.utc))
+        if (require_killzone or off_killzone_threshold_boost > 0.0 or smc_gate_enabled) and not sess.market_open:
+            continue
+        if require_killzone and not sess.in_killzone:
+            continue
+
+        eff_th = (
+            kz_base
+            if sess.in_killzone or off_killzone_threshold_boost <= 0.0
+            else round(min(0.95, kz_base + off_killzone_threshold_boost), 4)
+        )
+        pl, ps = float(probs_long[k]), float(probs_short[k])
+        long_ok = pl >= eff_th and pl > ps
+        short_ok = ps >= eff_th and ps > pl
+        if htf_diff is not None:
+            hd = float(htf_diff[idx])
+            if long_ok and hd < 0.0:
+                long_ok = False
+            if short_ok and hd > 0.0:
+                short_ok = False
+        if not long_ok and not short_ok:
+            continue
+
+        take_long = long_ok
+        side_str = "LONG" if take_long else "SHORT"
+        if open_positions and open_positions[0]["side"] != side_str:
+            continue
+
+        wp, op = (pl, ps) if take_long else (ps, pl)
+        smc_conf = 0.5
+        if smc_gate_enabled:
+            if mode == "M15_PRECISION":
+                m15_end = idx + 1
+            else:
+                m15_end = int(np.searchsorted(m15_times, ts - 600, side="right"))
+            if m15_end < 20:
+                continue
+            m15_win = m15_src.iloc[max(0, m15_end - 80) : m15_end]
+            atr_m15 = float(m15_atrs[m15_end - 1]) if m15_atrs is not None else None
+            h1_win = None
+            if h1_times is not None:
+                h1_end = int(np.searchsorted(h1_times, ts - 2700, side="right"))
+                if h1_end >= 10:
+                    h1_win = h1_df.iloc[max(0, h1_end - 80) : h1_end]  # type: ignore[union-attr]
+            gate = evaluate_smc_ml_gate(side_str, m15_win, h1_win, wp, op, atr_m15=atr_m15)
+            if not gate.allowed:
+                continue
+            smc_conf = gate.confluence_score
+
+        if cent_lot_min > 0.0 and cent_lot_max >= cent_lot_min:
+            ml_edge = min(1.0, max(0.0, (wp - eff_th) / 0.15))
+            scale = min(1.0, max(0.0, 0.60 * smc_conf + 0.40 * ml_edge))
+            lot = round(cent_lot_min + scale * (cent_lot_max - cent_lot_min), 2)
+        else:
+            lot = fallback_lot
+
+        tp1_mult = spec.tp1_atr if not open_positions else spec.layer_tp1_atr
+        pnl, be_idx, exit_idx = _simulate_position_with_be(
+            highs=highs,
+            lows=lows,
+            closes=closes,
+            entry_idx=idx,
+            is_long=take_long,
+            lot=lot,
+            sl_dist=sl_dist,
+            tp1_dist=tp1_mult * float(atrs[idx]),
+            tp2_dist=spec.tp2_atr * float(atrs[idx]),
+            trail_dist=spec.trail_atr * float(atrs[idx]),
+            be_buffer_usd=spec.be_buffer_usd,
+            runner_horizon_bars=spec.runner_horizon_bars,
+            spread_cost_usd=spread_cost_usd,
+        )
+        trade_pnls.append(pnl)
+        open_positions.append({"side": side_str, "be_idx": be_idx, "exit_idx": exit_idx})
+
+    trades = len(trade_pnls)
+    if trades == 0:
+        return 0, 0.0, 0.0, 0.0
+    wins = [p for p in trade_pnls if p > 0.0]
+    losses = [p for p in trade_pnls if p <= 0.0]
+    win_rate = float(len(wins) / trades)
+    net_pnl = float(np.sum(trade_pnls))
+    gp = float(np.sum(wins)) if wins else 0.0
+    gl = float(np.sum([abs(p) for p in losses])) if losses else 0.0
+    pf = (gp / gl) if gl > 0.0 else (99.0 if gp > 0.0 else 0.0)
+    return trades, round(win_rate, 4), round(pf, 4), round(net_pnl, 4)
+
+
+def search_best_finalized_threshold(
+    features_df: pd.DataFrame,
+    val_slice: slice,
+    probs_long: np.ndarray,
+    probs_short: np.ndarray,
+    mode: StrategyMode,
+    *,
+    min_trades: int = 3,
+    killzone_threshold_floor: float = 0.41,
+    **sim_kwargs: Any,
+) -> float:
+    """Search best decision threshold under finalized live strategy rules."""
+    candidates = [th for th in CANDIDATE_THRESHOLDS if th >= killzone_threshold_floor]
+    if not candidates:
+        candidates = [round(killzone_threshold_floor, 2)]
+
+    best_any_score = (-1e12, 0.0, 0)
+    best_any_th = candidates[0]
+    best_min_score = (-1e12, 0.0, 0)
+    best_min_th: float | None = None
+
+    for th in candidates:
+        trades, _, pf, net_pnl = simulate_finalized_oos_backtest(
+            features_df,
+            val_slice,
+            probs_long,
+            probs_short,
+            mode,
+            th,
+            killzone_threshold_floor=killzone_threshold_floor,
+            **sim_kwargs,
+        )
+        score = (net_pnl, pf, trades)
+        if trades > 0 and score > best_any_score:
+            best_any_score = score
+            best_any_th = th
+        if trades >= min_trades and score > best_min_score:
+            best_min_score = score
+            best_min_th = th
+
+    return best_min_th if best_min_th is not None else best_any_th
+
+
 def search_best_threshold(
     probs_long: np.ndarray,
     probs_short: np.ndarray,
@@ -637,6 +916,13 @@ def train_and_validate_mode(
     require_killzone: bool = False,
     max_sl_usd: float = 0.0,
     lot_total: float = 0.02,
+    h1_df: pd.DataFrame | None = None,
+    smc_gate_enabled: bool = False,
+    killzone_threshold_floor: float = 0.0,
+    off_killzone_threshold_boost: float = 0.0,
+    b2_layering: bool = False,
+    cent_lot_min: float = 0.0,
+    cent_lot_max: float = 0.0,
 ) -> TrainedBundle:
     """Train regime & direction models, run walk-forward OOS validation, and apply gating/rollback."""
     models_dir = Path(models_dir)
@@ -740,40 +1026,79 @@ def train_and_validate_mode(
     elif not np.all(bar_ok):
         eligible_mask = bar_ok
 
-    # 5. Search best threshold on validation split (require minimum validation trade sample)
+    # 5. Search best threshold & evaluate OOS using finalized strategy rules when enabled
     probs_val_l = model_long.predict_proba(X_full[val_slice])[:, 1]
     probs_val_s = model_short.predict_proba(X_full[val_slice])[:, 1]
-    val_mask = eligible_mask[val_slice] if eligible_mask is not None else None
-    min_val_trades = min(12, max(3, len(pnl_l[val_slice]) // 100))
-
-    best_th = search_best_threshold(
-        probs_val_l,
-        probs_val_s,
-        pnl_l[val_slice],
-        pnl_s[val_slice],
-        spec.runner_horizon_bars,
-        eligible_mask=val_mask,
-        hold_bars_long=hold_l[val_slice],
-        hold_bars_short=hold_s[val_slice],
-        min_trades=min_val_trades,
-    )
-
-    # Evaluate on out-of-sample test split
     probs_oos_l = model_long.predict_proba(X_full[oos_slice])[:, 1]
     probs_oos_s = model_short.predict_proba(X_full[oos_slice])[:, 1]
-    oos_mask = eligible_mask[oos_slice] if eligible_mask is not None else None
+    min_val_trades = min(12, max(3, len(pnl_l[val_slice]) // 100))
 
-    oos_trades, oos_wr, oos_pf, oos_net_pnl = simulate_oos_backtest(
-        probs_oos_l,
-        probs_oos_s,
-        pnl_l[oos_slice],
-        pnl_s[oos_slice],
-        spec.runner_horizon_bars,
-        best_th,
-        eligible_mask=oos_mask,
-        hold_bars_long=hold_l[oos_slice],
-        hold_bars_short=hold_s[oos_slice],
+    use_finalized = bool(
+        smc_gate_enabled
+        or b2_layering
+        or killzone_threshold_floor > 0.0
+        or off_killzone_threshold_boost > 0.0
     )
+    if use_finalized:
+        m15_src = df if mode == "M15_PRECISION" else (htf_df if htf_df is not None else df)
+        sim_kwargs: dict[str, Any] = {
+            "m15_df": m15_src,
+            "h1_df": h1_df,
+            "spread_cost_usd": spread_cost_usd,
+            "require_killzone": require_killzone,
+            "max_sl_usd": max_sl_usd,
+            "smc_gate_enabled": smc_gate_enabled,
+            "killzone_threshold_floor": killzone_threshold_floor,
+            "off_killzone_threshold_boost": off_killzone_threshold_boost,
+            "b2_layering": b2_layering,
+            "cent_lot_min": cent_lot_min,
+            "cent_lot_max": cent_lot_max,
+            "fallback_lot": lot_total,
+        }
+        best_th = search_best_finalized_threshold(
+            features_df,
+            val_slice,
+            probs_val_l,
+            probs_val_s,
+            mode,
+            min_trades=min_val_trades,
+            **sim_kwargs,
+        )
+        oos_trades, oos_wr, oos_pf, oos_net_pnl = simulate_finalized_oos_backtest(
+            features_df,
+            oos_slice,
+            probs_oos_l,
+            probs_oos_s,
+            mode,
+            best_th,
+            **sim_kwargs,
+        )
+    else:
+        val_mask = eligible_mask[val_slice] if eligible_mask is not None else None
+        best_th = search_best_threshold(
+            probs_val_l,
+            probs_val_s,
+            pnl_l[val_slice],
+            pnl_s[val_slice],
+            spec.runner_horizon_bars,
+            eligible_mask=val_mask,
+            hold_bars_long=hold_l[val_slice],
+            hold_bars_short=hold_s[val_slice],
+            min_trades=min_val_trades,
+        )
+
+        oos_mask = eligible_mask[oos_slice] if eligible_mask is not None else None
+        oos_trades, oos_wr, oos_pf, oos_net_pnl = simulate_oos_backtest(
+            probs_oos_l,
+            probs_oos_s,
+            pnl_l[oos_slice],
+            pnl_s[oos_slice],
+            spec.runner_horizon_bars,
+            best_th,
+            eligible_mask=oos_mask,
+            hold_bars_long=hold_l[oos_slice],
+            hold_bars_short=hold_s[oos_slice],
+        )
 
     # 6. Quality gating & automated rollback
     passed = bool((oos_pf >= min_pf) and (oos_trades >= min_trades))
