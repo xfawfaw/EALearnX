@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     ml_cent_lot_max: float = Field(default=0.40, gt=0.0)
     ml_smc_gate_enabled: bool = True
     ml_killzone_threshold_floor: float = Field(default=0.41, ge=0.0, le=0.95)
+    ml_killzone_threshold_cap: float = Field(default=0.42, ge=0.0, le=0.95)
     ml_off_killzone_threshold_boost: float = Field(default=0.04, ge=0.0, le=0.30)
 
     # Exness HMR Guard

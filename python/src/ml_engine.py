@@ -110,6 +110,9 @@ class MlSignalRunner:
             float(bundle.threshold),
             float(self.settings.ml_killzone_threshold_floor),
         )
+        kz_cap = float(self.settings.ml_killzone_threshold_cap)
+        if kz_cap > 0.0:
+            base_threshold = min(base_threshold, max(kz_cap, float(self.settings.ml_killzone_threshold_floor)))
         boost = float(self.settings.ml_off_killzone_threshold_boost)
         threshold = (
             base_threshold
@@ -439,6 +442,7 @@ class MlSignalRunner:
                 "h1_df": h1_df,
                 "smc_gate_enabled": self.settings.ml_smc_gate_enabled,
                 "killzone_threshold_floor": self.settings.ml_killzone_threshold_floor,
+                "killzone_threshold_cap": self.settings.ml_killzone_threshold_cap,
                 "off_killzone_threshold_boost": self.settings.ml_off_killzone_threshold_boost,
                 "b2_layering": True,
                 "cent_lot_min": self.settings.ml_cent_lot_min,

@@ -54,6 +54,7 @@ def main() -> int:
         "h1_df": h1_df,
         "smc_gate_enabled": settings.ml_smc_gate_enabled,
         "killzone_threshold_floor": settings.ml_killzone_threshold_floor,
+        "killzone_threshold_cap": settings.ml_killzone_threshold_cap,
         "off_killzone_threshold_boost": settings.ml_off_killzone_threshold_boost,
         "b2_layering": True,
         "cent_lot_min": settings.ml_cent_lot_min,

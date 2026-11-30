@@ -729,10 +729,16 @@ def search_best_finalized_threshold(
     *,
     min_trades: int = 3,
     killzone_threshold_floor: float = 0.41,
+    killzone_threshold_cap: float = 0.0,
     **sim_kwargs: Any,
 ) -> float:
     """Search best decision threshold under finalized live strategy rules."""
-    candidates = [th for th in CANDIDATE_THRESHOLDS if th >= killzone_threshold_floor]
+    candidates = [
+        th
+        for th in CANDIDATE_THRESHOLDS
+        if th >= killzone_threshold_floor
+        and (killzone_threshold_cap <= 0.0 or th <= killzone_threshold_cap)
+    ]
     if not candidates:
         candidates = [round(killzone_threshold_floor, 2)]
 
@@ -919,6 +925,7 @@ def train_and_validate_mode(
     h1_df: pd.DataFrame | None = None,
     smc_gate_enabled: bool = False,
     killzone_threshold_floor: float = 0.0,
+    killzone_threshold_cap: float = 0.0,
     off_killzone_threshold_boost: float = 0.0,
     b2_layering: bool = False,
     cent_lot_min: float = 0.0,
@@ -1062,6 +1069,7 @@ def train_and_validate_mode(
             probs_val_s,
             mode,
             min_trades=min_val_trades,
+            killzone_threshold_cap=killzone_threshold_cap,
             **sim_kwargs,
         )
         oos_trades, oos_wr, oos_pf, oos_net_pnl = simulate_finalized_oos_backtest(
