@@ -581,7 +581,7 @@ def simulate_finalized_oos_backtest(
     max_sl_usd: float = 15.0,
     smc_gate_enabled: bool = True,
     killzone_threshold_floor: float = 0.41,
-    off_killzone_threshold_boost: float = 0.04,
+    off_killzone_threshold_boost: float = 0.02,
     b2_layering: bool = True,
     cent_lot_min: float = 0.24,
     cent_lot_max: float = 0.40,

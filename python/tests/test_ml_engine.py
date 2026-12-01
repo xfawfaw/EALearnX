@@ -483,7 +483,7 @@ def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None
         ml_models_dir=tmp_path / "models",
         require_killzone=False,
         ml_smc_gate_enabled=True,
-        ml_off_killzone_threshold_boost=0.04,
+        ml_off_killzone_threshold_boost=0.02,
     )
     m15_df = _bars(350, 900)
     m5_df = _bars(500, 300)
@@ -539,8 +539,8 @@ def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None
     kz_time = datetime(2026, 11, 30, 13, 30, tzinfo=timezone.utc)   # NY Overlap Kill Zone
     off_time = datetime(2026, 11, 30, 4, 0, tzinfo=timezone.utc)   # Asian Off-Killzone
 
-    # Case 1: Default 0.41 KZ floor + 0.04 Off-KZ boost -> 0.41 KZ / 0.45 Off-KZ
-    # P(S)=0.42 passes Kill Zone (th=0.41), blocked in Asian Off-Killzone (th=0.45)
+    # Case 1: Default 0.41 KZ floor + 0.02 Off-KZ boost -> 0.41 KZ / 0.43 Off-KZ
+    # P(S)=0.42 passes Kill Zone (th=0.41), blocked in Asian Off-Killzone (th=0.43)
     r_mid_prob = _make_runner(0.42)
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
         pred_kz, _ = r_mid_prob.predict_mode("M15_PRECISION", now_utc=kz_time)
@@ -548,19 +548,19 @@ def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None
         assert pred_kz.order_intent == "MARKET_SELL"
 
         pred_off, _ = r_mid_prob.predict_mode("M15_PRECISION", now_utc=off_time)
-        assert pred_off.threshold == 0.45
+        assert pred_off.threshold == 0.43
         assert pred_off.order_intent == "NONE"
         assert pred_off.lot_scale == 0.0
 
-    # Case 2: P(S)=0.46 passes Asian Off-Killzone ML threshold (0.45), but SMC Veto blocks entry cleanly
-    r_high_prob = _make_runner(0.46)
+    # Case 2: P(S)=0.44 passes Asian Off-Killzone ML threshold (0.43), but SMC Veto blocks entry cleanly
+    r_high_prob = _make_runner(0.44)
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=veto_gate):
         pred_veto, _ = r_high_prob.predict_mode("M15_PRECISION", now_utc=off_time)
-        assert pred_veto.threshold == 0.45
+        assert pred_veto.threshold == 0.43
         assert pred_veto.order_intent == "NONE"
         assert "SMC Veto" in pred_veto.reason
 
-    # Case 3: P(S)=0.46 in Asian Off-Killzone + SMC OK executes MARKET_SELL, high confluence yields larger lot_scale
+    # Case 3: P(S)=0.44 in Asian Off-Killzone + SMC OK executes MARKET_SELL, high confluence yields larger lot_scale
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
         pred_ok, _ = r_high_prob.predict_mode("M15_PRECISION", now_utc=off_time)
         assert pred_ok.order_intent == "MARKET_SELL"

@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     ml_smc_gate_enabled: bool = True
     ml_killzone_threshold_floor: float = Field(default=0.41, ge=0.0, le=0.95)
     ml_killzone_threshold_cap: float = Field(default=0.42, ge=0.0, le=0.95)
-    ml_off_killzone_threshold_boost: float = Field(default=0.04, ge=0.0, le=0.30)
+    ml_off_killzone_threshold_boost: float = Field(default=0.02, ge=0.0, le=0.30)
 
     # Exness HMR Guard
     hmr_pre_news_minutes: int = Field(default=15, ge=0, le=120)
