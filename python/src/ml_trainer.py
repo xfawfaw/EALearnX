@@ -657,8 +657,11 @@ def simulate_finalized_oos_backtest(
 
         take_long = long_ok
         side_str = "LONG" if take_long else "SHORT"
-        if open_positions and open_positions[0]["side"] != side_str:
-            continue
+        if open_positions:
+            if open_positions[0]["side"] != side_str:
+                continue
+            if not sess.in_killzone:
+                continue
 
         wp, op = (pl, ps) if take_long else (ps, pl)
         smc_conf = 0.5
@@ -678,6 +681,8 @@ def simulate_finalized_oos_backtest(
                     h1_win = h1_df.iloc[max(0, h1_end - 80) : h1_end]  # type: ignore[union-attr]
             gate = evaluate_smc_ml_gate(side_str, m15_win, h1_win, wp, op, atr_m15=atr_m15)
             if not gate.allowed:
+                continue
+            if open_positions and gate.path != "inst_trend":
                 continue
             smc_conf = gate.confluence_score
 
@@ -828,7 +833,7 @@ def _fit_calibrated_xgb(
     y_val: np.ndarray,
     random_state: int = 42,
 ) -> Any:
-    """Train regularized XGBClassifier with isotonic calibration and collapse guard."""
+    """Train regularized XGBClassifier with sigmoid probability calibration and collapse guard."""
     unique_train = np.unique(y_train)
     if len(unique_train) < 2:
         dummy = DummyClassifier(strategy="prior")
@@ -855,7 +860,7 @@ def _fit_calibrated_xgb(
         return CalibratedModelWrapper(xgb)
 
     raw_std = float(np.std(xgb.predict_proba(X_val)[:, 1]))
-    methods = ("isotonic", "sigmoid") if len(X_val) >= 100 else ("sigmoid",)
+    methods = ("sigmoid",)
     for method in methods:
         try:
             calibrated = CalibratedClassifierCV(

@@ -134,6 +134,7 @@ class MlSignalRunner:
                 alignment_notes.append(f"SELL vetoed by M15 HTF trend ({htf_diff:+.2f})")
 
         smc_conf = 0.5
+        smc_path = ""
         if self.settings.ml_smc_gate_enabled and (long_ok or short_ok):
             h1_df: pd.DataFrame | None = None
             try:
@@ -153,6 +154,7 @@ class MlSignalRunner:
                 if not smc_gate.allowed:
                     long_ok = False
                 smc_conf = smc_gate.confluence_score
+                smc_path = smc_gate.path
                 alignment_notes.append(smc_gate.reason)
             elif short_ok:
                 smc_gate = evaluate_smc_ml_gate(
@@ -161,6 +163,7 @@ class MlSignalRunner:
                 if not smc_gate.allowed:
                     short_ok = False
                 smc_conf = smc_gate.confluence_score
+                smc_path = smc_gate.path
                 alignment_notes.append(smc_gate.reason)
 
         order_intent: OrderIntent = "NONE"
@@ -232,6 +235,7 @@ class MlSignalRunner:
             trail_atr_usd=trail_atr_usd,
             max_hold_until_unix=max_hold_until,
             lot_scale=lot_scale,
+            smc_path=smc_path,
             reason=" | ".join(reason_parts),
             verified_for_live=bool(bundle.metrics.verified_for_live),
         )
@@ -298,10 +302,19 @@ class MlSignalRunner:
             elif unheld and pred.order_intent in {"MARKET_BUY", "MARKET_SELL"}:
                 active_side = unheld[0].type
                 sig_side = "BUY" if pred.order_intent == "MARKET_BUY" else "SELL"
+                is_counter = (
+                    pred.smc_path == "inst_counter"
+                    or (bool(pred.smc_path) and pred.smc_path != "inst_trend")
+                    or ("Counter-CT" in pred.reason)
+                )
                 if active_side != sig_side:
                     blockers.append(
                         f"Pyramid direction mismatch: active {active_side} vs {sig_side}"
                     )
+                elif not session.in_killzone:
+                    blockers.append("B2 pyramiding disabled outside Kill Zone")
+                elif is_counter:
+                    blockers.append("B2 pyramiding requires [Trend] setup (Counter-CT blocked)")
                 else:
                     is_pyramid_layer = True
 

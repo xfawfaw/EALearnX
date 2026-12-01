@@ -326,6 +326,25 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     assert sig_four.trade_allowed is False
     assert "max 4 unheld" in sig_four.reason.lower()
 
+    # 2b-offkz. B2 pyramid blocked outside Kill Zone even when BE-locked
+    bridge._atomic_write_json(bridge.state_path, json.loads(state_be.model_dump_json()))
+    now_off_kz = datetime(2026, 11, 16, 4, 0, tzinfo=timezone.utc)
+    r2_off = MlSignalRunner(settings, _WideOrNormalFeed(m15_df, m5_df, 0.24), _FakeDataFeeds(), bridge)
+    r2_off.predict_mode = MagicMock(return_value=(fake_pred, m15_df))
+    _, sig_off, _ = asyncio.run(r2_off.step_live_cycle("M15_PRECISION", "auto", now_utc=now_off_kz))
+    assert sig_off is not None
+    assert sig_off.trade_allowed is False
+    assert "outside kill zone" in sig_off.reason.lower()
+
+    # 2b-counter. B2 pyramid blocked on Counter-CT setup even inside Kill Zone
+    ct_pred = fake_pred.model_copy(update={"smc_path": "inst_counter", "reason": "SMC OK [Counter-CT]"})
+    r2_ct = MlSignalRunner(settings, _WideOrNormalFeed(m15_df, m5_df, 0.24), _FakeDataFeeds(), bridge)
+    r2_ct.predict_mode = MagicMock(return_value=(ct_pred, m15_df))
+    _, sig_ct, _ = asyncio.run(r2_ct.step_live_cycle("M15_PRECISION", "auto", now_utc=now_kill))
+    assert sig_ct is not None
+    assert sig_ct.trade_allowed is False
+    assert "requires [trend]" in sig_ct.reason.lower()
+
     # 2c. Held-only position allows new ML trade (if spread <= 0.60)
     state_held = state_unheld.model_copy(
         update={"positions": [state_unheld.positions[0].model_copy(update={"held": True})]}
@@ -443,7 +462,9 @@ def test_v3_smc_gate_trend_midrange_and_counter_trend() -> None:
     assert "BearOB" in res_trend.factors
 
     # 3) Bullish HTF uptrend (HH/HL) + extreme Premium + BSL sweep at top:
-    #    Strong edge (margin=0.05) allowed as inst_counter; weak edge (margin=0.01) blocked!
+    #    Dual-aligned opposing H1+M15 BULLISH blocks Counter-CT SELL;
+    #    when H1 is RANGING (mixed HTF), strong margin + BSL_Sweep allows inst_counter,
+    #    weak margin blocks (blocked_counter_margin), and NearBSL alone without sweep/CHoCH is blocked.
     bull_rows: list[tuple[float, float, float, float]] = [
         (3600.0 + i * 2.0, 3601.5 + i * 2.0, 3599.0 + i * 2.0, 3601.2 + i * 2.0)
         for i in range(35)
@@ -462,6 +483,18 @@ def test_v3_smc_gate_trend_midrange_and_counter_trend() -> None:
         [(c - 1.0, c + 1.5, c - 1.5, c) for c in h1_bull_closes],
         step=3600,
     )
+    m15_bull_closes = [
+        3580, 3585, 3592, 3587, 3583, 3591, 3600, 3610, 3604, 3598,
+        3608, 3620, 3630, 3624, 3618, 3628, 3640, 3650, 3643, 3638,
+        3648, 3660, 3655, 3662, 3666, 3660, 3663, 3664, 3663, 3664,
+    ]
+    m15_bull_rows = [(c - 1.0, c + 1.5, c - 1.5, c) for c in m15_bull_closes]
+    m15_bull_rows[27] = (3663.0, 3669.0, 3662.0, 3664.2)  # sweeps 3667.5 (bar 24 high) and closes below
+    m15_dual_df = _make_df(m15_bull_rows)
+    res_ct_dual = evaluate_smc_ml_gate("SHORT", m15_dual_df, h1_bull_df, prob=0.45, opp_prob=0.40, atr_m15=3.0)
+    assert res_ct_dual.allowed is False
+    assert res_ct_dual.path == "blocked_counter_htf"
+
     res_ct_ok = evaluate_smc_ml_gate("SHORT", bull_df, h1_bull_df, prob=0.45, opp_prob=0.40, atr_m15=3.0)
     assert res_ct_ok.allowed is True
     assert res_ct_ok.path == "inst_counter"
@@ -470,6 +503,14 @@ def test_v3_smc_gate_trend_midrange_and_counter_trend() -> None:
     res_ct_weak = evaluate_smc_ml_gate("SHORT", bull_df, h1_bull_df, prob=0.41, opp_prob=0.40, atr_m15=3.0)
     assert res_ct_weak.allowed is False
     assert res_ct_weak.path == "blocked_counter_margin"
+
+    bull_no_sweep = list(bull_rows)
+    bull_no_sweep[30] = (3663.0, 3664.2, 3661.5, 3663.8)
+    bull_no_sweep[32] = (3662.0, 3665.2, 3661.5, 3664.2)  # no sweep above 3666.0, NearBSL only
+    res_ct_nosweep = evaluate_smc_ml_gate(
+        "SHORT", _make_df(bull_no_sweep), h1_bull_df, prob=0.45, opp_prob=0.40, atr_m15=3.0
+    )
+    assert res_ct_nosweep.allowed is False
 
 
 def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None:

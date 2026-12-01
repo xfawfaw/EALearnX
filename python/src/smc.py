@@ -538,10 +538,21 @@ def evaluate_smc_ml_gate(
         if near_liq:
             factors.append("NearBSL")
 
+    dual_tf_opposing = (
+        (s_h1.trend == "BEARISH" and s_m15.trend == "BEARISH")
+        if side == "LONG"
+        else (s_h1.trend == "BULLISH" and s_m15.trend == "BULLISH")
+    )
     zone_ok = near_ob or near_fvg
     sweep_or_choch = sweep or choch or near_liq
+    reversal_trigger = sweep or choch
     v3_trend = trend_aligned and pd_not_chasing and (zone_ok or sweep_or_choch)
-    v3_counter = pd_extreme and (zone_ok or sweep_or_choch) and (margin >= 0.02)
+    v3_counter = (
+        (not dual_tf_opposing)
+        and pd_extreme
+        and reversal_trigger
+        and (margin >= 0.02)
+    )
 
     struct_tag = f"H1={s_h1.trend}(P/D={h1_pd:.2f}) M15={s_m15.trend}(P/D={m15_pd:.2f})"
     dual_tf_aligned = (
@@ -578,7 +589,10 @@ def evaluate_smc_ml_gate(
             confluence_score=smc_conf,
         )
 
-    if pd_extreme and (zone_ok or sweep_or_choch) and margin < 0.02:
+    if pd_extreme and reversal_trigger and dual_tf_opposing:
+        path = "blocked_counter_htf"
+        detail = "H1+M15 aligned against counter-trend"
+    elif (not dual_tf_opposing) and pd_extreme and reversal_trigger and margin < 0.02:
         path = "blocked_counter_margin"
         detail = f"counter edge {margin:.2f} < 0.02"
     elif trend_aligned and not pd_not_chasing:

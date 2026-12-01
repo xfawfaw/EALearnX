@@ -126,6 +126,7 @@ class MlPrediction(BaseModel):
     trail_atr_usd: float = 0.0
     max_hold_until_unix: int = Field(default=0, ge=0)
     lot_scale: float = Field(default=0.0, ge=0.0, le=1.0)
+    smc_path: str = ""
     reason: str = ""
     verified_for_live: bool = False
 
