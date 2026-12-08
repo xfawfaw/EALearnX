@@ -580,12 +580,32 @@ class TelegramController:
                 return
             raise
 
+    def _reconcile_journal_from_mt5(self) -> int:
+        """Sync full MT5 deal history into SQLite so >7-day or split closes never drift."""
+        if self.ml_runner is None or not hasattr(self.ml_runner, "mt5_feed"):
+            return 0
+        try:
+            mt5_feed = self.ml_runner.mt5_feed
+            deals, mt5_active = mt5_feed.fetch_closed_deals()
+            if not deals:
+                return 0
+            state = self.bridge.read_ea_state()
+            active = set(mt5_active)
+            if state is not None:
+                active.update(p.ticket for p in state.positions)
+            self.journal.sync_closed_deals(mt5_feed.symbol, deals, active_tickets=active)
+            return len(deals)
+        except Exception as exc:
+            logger.debug("MT5 journal reconciliation skipped: %s", exc)
+            return 0
+
     def _format_stats_html(self) -> str:
         st = self.journal.get_stats()
         ccy = self._resolve_account_currency()
         wr_bar = self._meter_bar(st.win_rate_pct / 100.0, 10)
         pnl_dir = "▲" if st.net_realized_pnl >= 0 else "▼"
         pf_txt = "∞" if st.profit_factor >= 99.0 else f"{st.profit_factor:.2f}"
+        open_now = max(0, st.trades_opened - st.trades_closed)
         return (
             "<code>┌──────────────────────────┐</code>\n"
             "<code>│</code>  <b>PERFORMANCE JOURNAL</b>     <code>│</code>\n"
@@ -594,7 +614,7 @@ class TelegramController:
             f"<b>RECORD</b>    <code>{st.wins}W / {st.losses}L</code>  │  <b>PF</b> <code>{pf_txt}</code>\n"
             f"<b>REALIZED</b>  {pnl_dir} <b><code>{self._format_money(st.net_realized_pnl, ccy, signed=True)}</code></b>\n"
             "──────────────────\n"
-            f"<b>TRADES</b>    <code>{st.trades_opened}</code> open · <code>{st.trades_closed}</code> closed · <code>{st.be_triggered_count}</code> BE\n"
+            f"<b>TRADES</b>    <code>{st.trades_closed}</code> closed · <code>{open_now}</code> open · <code>{st.be_triggered_count}</code> BE\n"
             f"<b>SIGNALS</b>   <code>{st.total_analyses}</code> logged · <code>{st.actionable_signals}</code> setups"
         )
 
@@ -654,6 +674,7 @@ class TelegramController:
             await self._reject_unauthorized(update)
             return
         assert update.message is not None
+        await asyncio.to_thread(self._reconcile_journal_from_mt5)
         await update.message.reply_text(
             self._format_menu_text(),
             reply_markup=self._build_menu_keyboard(),
@@ -666,6 +687,7 @@ class TelegramController:
             return
         state = self.bridge.read_ea_state()
         assert update.message is not None
+        await asyncio.to_thread(self._reconcile_journal_from_mt5)
         await update.message.reply_text(
             self._format_status(state),
             reply_markup=self._status_keyboard(state),
@@ -727,6 +749,7 @@ class TelegramController:
             await self._reject_unauthorized(update)
             return
         assert update.message is not None
+        await asyncio.to_thread(self._reconcile_journal_from_mt5)
         await update.message.reply_text(
             self._format_stats_html(),
             reply_markup=self._stats_keyboard(),
@@ -789,6 +812,7 @@ class TelegramController:
             return
         cmd = self.bridge.send_command("MOVE_BE_NOW")
         assert update.message is not None
+        await asyncio.to_thread(self._reconcile_journal_from_mt5)
         await update.message.reply_text(f"Sent MOVE_BE_NOW command (id={cmd.command_id}).")
 
     async def cmd_cancel_pending(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -797,6 +821,7 @@ class TelegramController:
             return
         cmd = self.bridge.send_command("CANCEL_PENDING")
         assert update.message is not None
+        await asyncio.to_thread(self._reconcile_journal_from_mt5)
         await update.message.reply_text(f"Sent CANCEL_PENDING command (id={cmd.command_id}).")
 
     async def cmd_close_all(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -810,6 +835,7 @@ class TelegramController:
             ]
         ])
         assert update.message is not None
+        await asyncio.to_thread(self._reconcile_journal_from_mt5)
         await update.message.reply_text(
             "Close all open EA-LearningX positions now?",
             reply_markup=keyboard,
@@ -1067,6 +1093,7 @@ class TelegramController:
                     )
                 return
             if action == "stats":
+                await asyncio.to_thread(self._reconcile_journal_from_mt5)
                 await self._edit_or_reply(
                     query,
                     self._format_stats_html(),

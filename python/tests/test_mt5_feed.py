@@ -237,3 +237,46 @@ def test_mt5_feed_auto_reconnects_after_ipc_disconnect():
     assert flaky.init_calls == 2
     assert flaky.select_calls == 2
 
+
+def test_mt5_feed_fetch_closed_deals_filters_and_maps_side_and_active():
+    from types import SimpleNamespace
+
+    class _DealsMt5(_FakeMt5):
+        def positions_get(self, symbol=None):
+            return [SimpleNamespace(ticket=5001)]
+
+        def history_deals_get(self, date_from, date_to):
+            return [
+                SimpleNamespace(
+                    position_id=0, symbol="", entry=0, type=2,
+                    volume=0.0, price=0.0, profit=4348.0, swap=0.0, commission=0.0, fee=0.0, time=100,
+                ),
+                SimpleNamespace(
+                    position_id=4001, symbol="XAUUSDm", entry=0, type=1,
+                    volume=0.10, price=3600.0, profit=0.0, swap=0.0, commission=0.0, fee=0.0, time=110,
+                ),
+                SimpleNamespace(
+                    position_id=4002, symbol="EURUSDm", entry=1, type=0,
+                    volume=0.10, price=1.10, profit=25.0, swap=0.0, commission=0.0, fee=0.0, time=120,
+                ),
+                SimpleNamespace(
+                    position_id=4003, symbol="XAUUSDm", entry=1, type=0,
+                    volume=0.14, price=3610.0, profit=150.0, swap=-1.5, commission=-0.5, fee=0.0, time=130,
+                ),
+                SimpleNamespace(
+                    position_id=4004, symbol="XAUUSDm", entry=1, type=1,
+                    volume=0.20, price=3620.0, profit=-80.0, swap=0.0, commission=-1.0, fee=0.0, time=140,
+                ),
+            ]
+
+    feed = Mt5Feed(symbol="XAUUSDm", mt5_module=_DealsMt5())
+    deals, active = feed.fetch_closed_deals()
+    assert active == {5001}
+    assert len(deals) == 2
+    assert deals[0].pos_id == 4003
+    assert deals[0].side == "SELL"
+    assert deals[0].net_pnl == 148.0
+    assert deals[1].pos_id == 4004
+    assert deals[1].side == "BUY"
+    assert deals[1].net_pnl == -81.0
+

@@ -72,6 +72,16 @@ def main() -> None:
 
     feeds = MarketDataFeeds(finnhub_api_key=settings.finnhub_api_key)
     mt5_feed = Mt5Feed(symbol=settings.mt5_symbol)
+    try:
+        deals, active_tickets = mt5_feed.fetch_closed_deals()
+        if deals:
+            ea_state = bridge.read_ea_state()
+            if ea_state is not None:
+                active_tickets.update(p.ticket for p in ea_state.positions)
+            journal.sync_closed_deals(settings.mt5_symbol, deals, active_tickets=active_tickets)
+            logger.info("Reconciled %d MT5 historical exit deals into journal.db", len(deals))
+    except Exception as exc:
+        logger.warning("Startup MT5 journal reconciliation skipped: %s", exc)
     ml_runner = MlSignalRunner(
         settings=settings,
         mt5_feed=mt5_feed,

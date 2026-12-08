@@ -498,6 +498,70 @@ def test_telegram_formats_realtime_exness_currency_idr_usd_and_logs_ml_signal(tm
     assert ctrl._format_money(500.0, "EUR", signed=True) == "+500.00 EUR"
 
 
+def test_stats_reconcile_mt5_full_history_and_open_count_label(tmp_path: Path) -> None:
+    import json
+    from types import SimpleNamespace
+    from python.src.schemas import EaClosedDeal
+
+    settings = Settings(
+        bridge_dir=tmp_path / "bridge",
+        journal_db_path=tmp_path / "journal.db",
+        telegram_bot_token="dummy",
+        telegram_allowed_user_ids="1001",
+    )
+    bridge = Mt5Bridge(settings.bridge_dir)
+    bridge.ensure_dir()
+    (settings.bridge_dir / "ea_state.json").write_text(
+        json.dumps(
+            {
+                "updated_at_unix": 1796724547,
+                "symbol": "XAUUSDc",
+                "digits": 3,
+                "bid": 3783.53,
+                "ask": 3783.73,
+                "spread_usd": 0.20,
+                "currency": "USC",
+                "balance": 4892.80,
+                "equity": 4892.80,
+                "free_margin": 4892.80,
+                "daily_pnl_usd": 0.0,
+                "paused": False,
+                "daily_halt": False,
+                "hmr_blackout": False,
+                "positions": [],
+                "pending_orders": [],
+                "closed_deals": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    journal = TradeJournal(settings.journal_db_path)
+
+    class _FakeMt5Feed:
+        symbol = "XAUUSDc"
+
+        def fetch_closed_deals(self, days=None):
+            return (
+                [
+                    EaClosedDeal(pos_id=4812173299, side="SELL", volume=0.08, close_price=3641.55, net_pnl=122.60, closed_at=1000),
+                    EaClosedDeal(pos_id=4812173299, side="SELL", volume=0.08, close_price=3611.05, net_pnl=366.60, closed_at=2000),
+                ],
+                set(),
+            )
+
+    ctrl = TelegramController(
+        settings=settings,
+        bridge=bridge,
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=journal,
+        ml_runner=SimpleNamespace(mt5_feed=_FakeMt5Feed()),  # type: ignore[arg-type]
+    )
+    assert ctrl._reconcile_journal_from_mt5() == 2
+    stats_html = ctrl._format_stats_html()
+    assert "+489.20 USC" in stats_html
+    assert "<code>1</code> closed · <code>0</code> open" in stats_html
+
+
 
 
 

@@ -8,12 +8,13 @@ Supports test-double injection for dependency injection and deterministic testin
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 import pandas as pd
 
 from python.src.ml_features import bars_to_dataframe
-from python.src.schemas import OhlcvBar
+from python.src.schemas import EaClosedDeal, OhlcvBar
 
 logger = logging.getLogger("mt5_feed")
 
@@ -183,6 +184,65 @@ class Mt5Feed:
         except Exception as exc:
             logger.debug("Safe tick/spread fetch failure: %s", exc)
             return (0.0, 0.0, 0.0)
+
+    def fetch_closed_deals(self, days: int | None = None) -> tuple[list[EaClosedDeal], set[int]]:
+        """Fetch historical exit deals for self.symbol and active open position tickets."""
+        active_tickets: set[int] = set()
+        try:
+            self._ensure_initialized()
+            if hasattr(self._mt5, "positions_get"):
+                open_positions = self._mt5.positions_get(symbol=self.symbol)
+                for p in open_positions or []:
+                    ticket = int(getattr(p, "ticket", 0))
+                    if ticket > 0:
+                        active_tickets.add(ticket)
+
+            date_to = datetime.now(timezone.utc) + timedelta(days=2)
+            date_from = (
+                datetime(2020, 1, 1, tzinfo=timezone.utc)
+                if days is None
+                else date_to - timedelta(days=days + 2)
+            )
+            raw_deals = None
+            for attempt in range(2):
+                raw_deals = self._mt5.history_deals_get(date_from, date_to)
+                if raw_deals is not None:
+                    break
+                if attempt == 0:
+                    self._reconnect()
+
+            deals: list[EaClosedDeal] = []
+            for d in raw_deals or []:
+                if getattr(d, "symbol", "") != self.symbol:
+                    continue
+                if int(getattr(d, "entry", -1)) not in (1, 2):
+                    continue
+                pos_id = int(getattr(d, "position_id", 0))
+                if pos_id <= 0:
+                    continue
+                dtype = int(getattr(d, "type", 0))
+                orig_side = "BUY" if dtype == 1 else "SELL"
+                net_pnl = round(
+                    float(getattr(d, "profit", 0.0))
+                    + float(getattr(d, "swap", 0.0))
+                    + float(getattr(d, "commission", 0.0))
+                    + float(getattr(d, "fee", 0.0)),
+                    2,
+                )
+                deals.append(
+                    EaClosedDeal(
+                        pos_id=pos_id,
+                        side=orig_side,
+                        volume=float(getattr(d, "volume", 0.0)),
+                        close_price=float(getattr(d, "price", 0.0)),
+                        net_pnl=net_pnl,
+                        closed_at=int(getattr(d, "time", 0)),
+                    )
+                )
+            return deals, active_tickets
+        except Exception as exc:
+            logger.debug("Failed to fetch closed MT5 deals: %s", exc)
+            return [], active_tickets
 
     @staticmethod
     def _parse_rates_to_ohlcv(rates: Any) -> list[OhlcvBar]:
