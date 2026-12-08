@@ -46,7 +46,7 @@ input group "=== Risk & Exness Safety ==="
 input double InpRiskPercent         = 8.0;           // Risk per trade (% of equity fallback when lot_scale unset)
 input double InpMaxLotSize          = 0.40;          // Hard max lot cap (0.40 Cent lot at 100% confluence)
 input double InpMaxSpreadUSD        = 0.60;          // Max allowed spread in USD (e.g. 0.60 = 60 cents)
-input double InpMaxDailyLossPct     = 20.0;          // Daily max loss halt (% of day start equity)
+input double InpMaxDailyLossPct     = 10.0;          // Daily max loss halt (% of day start equity)
 input int    InpMaxOpenPositions    = 4;             // Max concurrent unheld BE-locked pyramid positions (B2: up to 4)
 input int    InpMaxPendingOrders    = 2;             // Max concurrent pending orders (legacy AI limit mode)
 input bool   InpCloseOnOppositeBias = false;         // Close open trade if AI reverses strongly
@@ -64,6 +64,7 @@ input bool   InpUsePartialTP        = true;          // Enable 50% partial close
 input double InpMinSplitLot         = 0.24;          // Minimum lot floor (0.24 Cent lot; scales 0.24-0.40 by confluence)
 input double InpPostTP1_BE_USD      = 0.30;          // BE profit lock buffer (+USD) immediately after TP1 hits
 input double InpRunnerTrailStepUSD  = 0.25;          // Min SL ratchet step while trailing runner after TP1 (USD)
+input int    InpPreBeTimeStopMin    = 30;            // Pre-BE adverse time-stop in minutes (0=off; cuts underwater pre-TP1 trades)
 
 input group "=== Fallback SL/TP (if AI omits) ==="
 input double InpFallbackSL_USD      = 12.00;         // Fallback Stop Loss distance (USD)
@@ -488,6 +489,26 @@ void ManageOpenPositions()
                      cur_sl = trail_sl;
                  }
               }
+           }
+        }
+
+      // 0c. Pre-BE Adverse Time-Stop: cut failed impulses still underwater after InpPreBeTimeStopMin without TP1/BE
+      if(InpPreBeTimeStopMin > 0 && !IsHeldPosition(ticket, g_pos.Comment()))
+        {
+         bool tp1_or_be = IsTP1Done(ticket) ||
+                          (g_pos.PositionType() == POSITION_TYPE_BUY && cur_sl >= open_p && cur_sl > 0.0) ||
+                          (g_pos.PositionType() == POSITION_TYPE_SELL && cur_sl > 0.0 && cur_sl <= open_p);
+         long elapsed_sec = (long)TimeCurrent() - (long)g_pos.Time();
+         bool underwater  = (g_pos.PositionType() == POSITION_TYPE_BUY) ? (bid < open_p) : (ask > open_p);
+         if(!tp1_or_be && elapsed_sec >= (long)InpPreBeTimeStopMin * 60 && underwater)
+           {
+            if(g_trade.PositionClose(ticket))
+              {
+               ClearTicketState(ticket);
+               PrintFormat("[EA-LearningX] Pre-BE adverse time-stop close #%I64u (elapsed=%I64ds, px=%.2f vs open=%.2f)",
+                           ticket, elapsed_sec, (g_pos.PositionType() == POSITION_TYPE_BUY ? bid : ask), open_p);
+              }
+            continue;
            }
         }
 

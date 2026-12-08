@@ -57,6 +57,7 @@ def test_runner_deduplicates_same_closed_bar_and_blocks_unverified_auto(tmp_path
         mt5_common_files_dir=tmp_path / "bridge",
         ml_models_dir=tmp_path / "models",
         require_killzone=False,
+        ml_min_sl_usd=0.0,
     )
     m15_df = _bars(700, 900)
     m5_df = _bars(1200, 300)
@@ -104,6 +105,7 @@ def test_runner_verified_auto_emits_signal_with_max_hold_and_respects_hmr_blacko
         mt5_common_files_dir=tmp_path / "bridge",
         ml_models_dir=tmp_path / "models",
         require_killzone=True,
+        ml_min_sl_usd=0.0,
     )
     m15_df = _bars(700, 900)
     m5_df = _bars(1400, 300)
@@ -188,6 +190,7 @@ def test_runner_retrain_mode_updates_cache_and_runs_m5(tmp_path):
         ml_smc_gate_enabled=False,
         ml_killzone_threshold_floor=0.0,
         ml_off_killzone_threshold_boost=0.0,
+        ml_min_sl_usd=0.0,
     )
     m15_df = _bars(700, 900)
     m5_df = _bars(1200, 300)
@@ -214,6 +217,7 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
         mt5_common_files_dir=tmp_path / "bridge",
         ml_models_dir=tmp_path / "models",
         require_killzone=False,
+        ml_min_sl_usd=0.0,
     )
     m15_df = _bars(700, 900)
     m5_df = _bars(1200, 300)
@@ -613,5 +617,61 @@ def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None
         pred_top, _ = r_top_prob.predict_mode("M15_PRECISION", now_utc=kz_time)
         assert pred_top.lot_scale > pred_ok.lot_scale
         assert pred_top.lot_scale >= 0.90
+
+
+def test_runner_blocks_sl_below_volatility_floor(tmp_path) -> None:
+    from unittest.mock import MagicMock
+    from python.src.schemas import MlPrediction
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        require_killzone=True,
+        ml_min_sl_usd=8.5,
+        ml_max_sl_usd=15.0,
+    )
+    m15_df = _bars(350, 900)
+    m5_df = _bars(500, 300)
+    bridge = Mt5Bridge(settings.bridge_dir)
+    now_kill = datetime(2026, 11, 16, 13, 30, tzinfo=timezone.utc)
+
+    base_pred = MlPrediction(
+        mode="M5_INTRADAY",
+        bar_time_unix=int(m5_df["t"].iloc[-1]),
+        timeframe="M5",
+        regime="VOLATILE",
+        prob_long=0.62,
+        prob_short=0.25,
+        threshold=0.41,
+        order_intent="MARKET_BUY",
+        confidence=62,
+        entry_price=3850.0,
+        sl_price=3844.76,  # $5.24 < $8.50 floor
+        tp1_price=3855.24,
+        tp_price=3863.97,
+        trail_atr_usd=5.24,
+        max_hold_until_unix=int(now_kill.timestamp()) + 32 * 300,
+        lot_scale=0.5,
+        smc_path="inst_trend",
+        reason="SMC OK [Trend]",
+        verified_for_live=True,
+    )
+    r_low = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), bridge)
+    r_low._bundles["M5_INTRADAY"] = object()  # type: ignore[assignment]
+    r_low.predict_mode = MagicMock(return_value=(base_pred, m5_df))
+    _, sig_low, _ = asyncio.run(r_low.step_live_cycle("M5_INTRADAY", "auto", now_utc=now_kill))
+    assert sig_low is not None
+    assert sig_low.trade_allowed is False
+    assert "volatility floor" in sig_low.reason.lower()
+
+    ok_pred = base_pred.model_copy(update={"sl_price": 3841.0, "tp1_price": 3859.0, "tp_price": 3874.0})
+    r_ok = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), bridge)
+    r_ok._bundles["M5_INTRADAY"] = object()  # type: ignore[assignment]
+    r_ok.predict_mode = MagicMock(return_value=(ok_pred, m5_df))
+    _, sig_ok, _ = asyncio.run(r_ok.step_live_cycle("M5_INTRADAY", "auto", now_utc=now_kill))
+    assert sig_ok is not None
+    assert sig_ok.trade_allowed is True
+
 
 

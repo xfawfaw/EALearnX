@@ -39,7 +39,8 @@ def main() -> int:
     print(f"Symbol: {symbol} | Closed bars: M15={len(m15_df)} | M5={len(m5_df)} | H1={len(h1_df)}")
     print(
         f"Finalized Rules: V3_SMC={settings.ml_smc_gate_enabled} | Th(KZ/Off)={settings.ml_killzone_threshold_floor:.2f}/{settings.ml_killzone_threshold_floor + settings.ml_off_killzone_threshold_boost:.2f} | "
-        f"B2_Layer=True | Lots={settings.ml_cent_lot_min:.2f}-{settings.ml_cent_lot_max:.2f} | MaxSL=${settings.ml_max_sl_usd:.2f}"
+        f"B2_Layer=True | Lots={settings.ml_cent_lot_min:.2f}-{settings.ml_cent_lot_max:.2f} | "
+        f"SL=${settings.ml_min_sl_usd:.2f}-${settings.ml_max_sl_usd:.2f} | PreBE_TS={settings.ml_pre_be_timestop_minutes}m"
     )
     print(f"Models output dir : {models_dir}")
     print("-" * 78)
@@ -50,7 +51,9 @@ def main() -> int:
         "min_pf": settings.ml_min_profit_factor,
         "min_trades": settings.ml_min_oos_trades,
         "require_killzone": settings.require_killzone,
+        "min_sl_usd": settings.ml_min_sl_usd,
         "max_sl_usd": settings.ml_max_sl_usd,
+        "pre_be_timestop_minutes": settings.ml_pre_be_timestop_minutes,
         "h1_df": h1_df,
         "smc_gate_enabled": settings.ml_smc_gate_enabled,
         "killzone_threshold_floor": settings.ml_killzone_threshold_floor,

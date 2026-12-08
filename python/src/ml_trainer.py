@@ -499,6 +499,7 @@ def _simulate_position_with_be(
     be_buffer_usd: float,
     runner_horizon_bars: int,
     spread_cost_usd: float,
+    pre_be_timeout_bars: int = 0,
 ) -> tuple[float, int | None, int]:
     """Simulate a single Variant E position returning (net_pnl, be_bar_idx, exit_bar_idx)."""
     n = len(closes)
@@ -537,6 +538,13 @@ def _simulate_position_with_be(
             best_px = max(best_px, hi)
             if tp1_done and trail_dist > 0.0:
                 sl = max(sl, best_px - trail_dist)
+            if (not tp1_done) and pre_be_timeout_bars > 0 and (j - entry_idx) >= pre_be_timeout_bars:
+                cl = float(closes[j])
+                if cl < entry:
+                    pnl += ((cl - entry) - spread_cost_usd) * 100.0 * rem
+                    rem = 0.0
+                    exit_j = j
+                    break
         else:
             if hi >= sl:
                 pnl += ((entry - sl) - spread_cost_usd) * 100.0 * rem
@@ -557,6 +565,13 @@ def _simulate_position_with_be(
             best_px = min(best_px, lo)
             if tp1_done and trail_dist > 0.0:
                 sl = min(sl, best_px + trail_dist)
+            if (not tp1_done) and pre_be_timeout_bars > 0 and (j - entry_idx) >= pre_be_timeout_bars:
+                cl = float(closes[j])
+                if cl > entry:
+                    pnl += ((entry - cl) - spread_cost_usd) * 100.0 * rem
+                    rem = 0.0
+                    exit_j = j
+                    break
 
     if rem > 0.0:
         exit_px = float(closes[exit_j])
@@ -578,7 +593,9 @@ def simulate_finalized_oos_backtest(
     h1_df: pd.DataFrame | None = None,
     spread_cost_usd: float = 0.30,
     require_killzone: bool = False,
+    min_sl_usd: float = 0.0,
     max_sl_usd: float = 15.0,
+    pre_be_timestop_minutes: int = 0,
     smc_gate_enabled: bool = True,
     killzone_threshold_floor: float = 0.41,
     off_killzone_threshold_boost: float = 0.02,
@@ -616,6 +633,11 @@ def simulate_finalized_oos_backtest(
     h1_times = h1_df["t"].to_numpy(dtype=np.int64) if (h1_df is not None and not h1_df.empty) else None
 
     kz_base = max(float(base_threshold), float(killzone_threshold_floor))
+    pre_be_timeout_bars = (
+        max(1, round((pre_be_timestop_minutes * 60) / spec.bar_seconds))
+        if pre_be_timestop_minutes > 0
+        else 0
+    )
     open_positions: list[dict[str, Any]] = []
     trade_pnls: list[float] = []
 
@@ -629,6 +651,8 @@ def simulate_finalized_oos_backtest(
 
         sl_dist = spec.sl_atr * float(atrs[idx])
         if max_sl_usd > 0.0 and sl_dist > max_sl_usd:
+            continue
+        if min_sl_usd > 0.0 and sl_dist < min_sl_usd:
             continue
 
         ts = int(ts_arr[idx])
@@ -708,6 +732,7 @@ def simulate_finalized_oos_backtest(
             be_buffer_usd=spec.be_buffer_usd,
             runner_horizon_bars=spec.runner_horizon_bars,
             spread_cost_usd=spread_cost_usd,
+            pre_be_timeout_bars=pre_be_timeout_bars,
         )
         trade_pnls.append(pnl)
         open_positions.append({"side": side_str, "be_idx": be_idx, "exit_idx": exit_idx})
@@ -925,7 +950,9 @@ def train_and_validate_mode(
     min_pf: float = 1.05,
     min_trades: int = 20,
     require_killzone: bool = False,
+    min_sl_usd: float = 0.0,
     max_sl_usd: float = 0.0,
+    pre_be_timestop_minutes: int = 0,
     lot_total: float = 0.02,
     h1_df: pd.DataFrame | None = None,
     smc_gate_enabled: bool = False,
@@ -1021,9 +1048,12 @@ def train_and_validate_mode(
     # Construct live execution eligibility mask (KillZone, max SL volatility cap, and M5 HTF alignment)
     eligible_mask: np.ndarray | None = None
     bar_ok = np.ones(valid_len, dtype=bool)
-    if max_sl_usd > 0.0 and "atr_14" in features_df.columns:
+    if (max_sl_usd > 0.0 or min_sl_usd > 0.0) and "atr_14" in features_df.columns:
         atr_vals = np.maximum(features_df["atr_14"].to_numpy(dtype=float), 0.5)
-        bar_ok &= (spec.sl_atr * atr_vals) <= max_sl_usd
+        if max_sl_usd > 0.0:
+            bar_ok &= (spec.sl_atr * atr_vals) <= max_sl_usd
+        if min_sl_usd > 0.0:
+            bar_ok &= (spec.sl_atr * atr_vals) >= min_sl_usd
     if require_killzone and "t" in features_df.columns:
         ts_vals = features_df["t"].to_numpy(dtype=int)
         kz_flags = np.array(
@@ -1058,7 +1088,9 @@ def train_and_validate_mode(
             "h1_df": h1_df,
             "spread_cost_usd": spread_cost_usd,
             "require_killzone": require_killzone,
+            "min_sl_usd": min_sl_usd,
             "max_sl_usd": max_sl_usd,
+            "pre_be_timestop_minutes": pre_be_timestop_minutes,
             "smc_gate_enabled": smc_gate_enabled,
             "killzone_threshold_floor": killzone_threshold_floor,
             "off_killzone_threshold_boost": off_killzone_threshold_boost,

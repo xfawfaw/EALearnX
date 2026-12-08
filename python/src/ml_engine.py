@@ -328,6 +328,10 @@ class MlSignalRunner:
                 blockers.append(
                     f"SL distance ${sl_dist:.2f} > ${self.settings.ml_max_sl_usd:.2f} volatility cap"
                 )
+            elif self.settings.ml_min_sl_usd > 0.0 and sl_dist < self.settings.ml_min_sl_usd:
+                blockers.append(
+                    f"SL distance ${sl_dist:.2f} < ${self.settings.ml_min_sl_usd:.2f} volatility floor"
+                )
 
         trade_allowed = (
             pred.order_intent != "NONE"
@@ -451,7 +455,9 @@ class MlSignalRunner:
                 "min_pf": pf_floor,
                 "min_trades": trades_floor,
                 "require_killzone": self.settings.require_killzone,
+                "min_sl_usd": self.settings.ml_min_sl_usd,
                 "max_sl_usd": self.settings.ml_max_sl_usd,
+                "pre_be_timestop_minutes": self.settings.ml_pre_be_timestop_minutes,
                 "h1_df": h1_df,
                 "smc_gate_enabled": self.settings.ml_smc_gate_enabled,
                 "killzone_threshold_floor": self.settings.ml_killzone_threshold_floor,

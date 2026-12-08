@@ -7,6 +7,7 @@ pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 from python.src.ml_trainer import (
     MODE_SPECS,
     CalibratedModelWrapper,
+    _simulate_position_with_be,
     compute_split_tp_outcomes,
     compute_triple_barrier_outcomes,
     load_bundle,
@@ -399,4 +400,57 @@ def test_single_class_fallback_wrapper():
     preds = wrapper.predict(X)
     assert len(preds) == 20
     assert np.all(preds == 0)
+
+
+def test_pre_be_adverse_timestop_cuts_underwater_only():
+    # Entry at bar 0 close=100.0, sl_dist=10.0 (SL=90.0), tp1_dist=10.0 (TP1=110.0)
+    # Bars 1..6 drift underwater without hitting SL=90.0; bar 6 close=96.0 -> pre-BE timeout=6 closes at bar 6
+    n = 12
+    closes = np.array([100.0, 99.0, 98.5, 98.0, 97.5, 97.0, 96.0, 91.0, 90.0, 90.0, 90.0, 90.0])
+    highs = closes + 0.5
+    lows = closes - 0.5
+    pnl_cut, be_cut, exit_cut = _simulate_position_with_be(
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        entry_idx=0,
+        is_long=True,
+        lot=0.10,
+        sl_dist=10.0,
+        tp1_dist=10.0,
+        tp2_dist=20.0,
+        trail_dist=5.0,
+        be_buffer_usd=0.30,
+        runner_horizon_bars=11,
+        spread_cost_usd=0.30,
+        pre_be_timeout_bars=6,
+    )
+    assert be_cut is None
+    assert exit_cut == 6
+    assert np.isclose(pnl_cut, ((96.0 - 100.0) - 0.30) * 100.0 * 0.10)
+
+    # Profitable pre-BE position at bar 6 (close=103.0 > 100.0, not yet TP1=110.0) stays open to hit TP1 at bar 8
+    closes_pos = np.array([100.0, 100.5, 101.0, 101.5, 102.0, 102.5, 103.0, 106.0, 111.0, 115.0, 121.0, 121.0])
+    highs_pos = closes_pos + 0.5
+    lows_pos = closes_pos - 0.5
+    pnl_keep, be_keep, exit_keep = _simulate_position_with_be(
+        highs=highs_pos,
+        lows=lows_pos,
+        closes=closes_pos,
+        entry_idx=0,
+        is_long=True,
+        lot=0.10,
+        sl_dist=10.0,
+        tp1_dist=10.0,
+        tp2_dist=20.0,
+        trail_dist=5.0,
+        be_buffer_usd=0.30,
+        runner_horizon_bars=11,
+        spread_cost_usd=0.30,
+        pre_be_timeout_bars=6,
+    )
+    assert be_keep == 8
+    assert exit_keep > 6
+    assert pnl_keep > 0.0
+
 
