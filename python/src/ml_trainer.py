@@ -600,8 +600,8 @@ def simulate_finalized_oos_backtest(
     killzone_threshold_floor: float = 0.41,
     off_killzone_threshold_boost: float = 0.02,
     b2_layering: bool = True,
-    cent_lot_min: float = 0.24,
-    cent_lot_max: float = 0.40,
+    cent_lot_min: float = 0.36,
+    cent_lot_max: float = 0.50,
     fallback_lot: float = 0.02,
 ) -> tuple[int, float, float, float]:
     """Simulate full finalized strategy (V3 SMC + KZ/Off-KZ threshold + Variant E + B2 Layering)."""

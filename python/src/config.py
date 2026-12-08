@@ -70,8 +70,8 @@ class Settings(BaseSettings):
     ml_min_sl_usd: float = Field(default=8.5, ge=0.0)
     ml_max_sl_usd: float = Field(default=15.0, gt=0.0)
     ml_pre_be_timestop_minutes: int = Field(default=30, ge=0, le=240)
-    ml_cent_lot_min: float = Field(default=0.24, gt=0.0)
-    ml_cent_lot_max: float = Field(default=0.40, gt=0.0)
+    ml_cent_lot_min: float = Field(default=0.36, gt=0.0)
+    ml_cent_lot_max: float = Field(default=0.50, gt=0.0)
     ml_smc_gate_enabled: bool = True
     ml_killzone_threshold_floor: float = Field(default=0.41, ge=0.0, le=0.95)
     ml_killzone_threshold_cap: float = Field(default=0.42, ge=0.0, le=0.95)
