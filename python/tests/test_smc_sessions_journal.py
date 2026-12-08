@@ -44,6 +44,21 @@ def test_session_killzones_and_blocks() -> None:
     assert ny.in_killzone is True
     assert ny.session_name == "NY_OVERLAP_KILLZONE"
 
+    # Wednesday 18:30 UTC (01:30 WIB) -> Still inside extended NY Overlap Kill Zone
+    ny_ext = evaluate_session(datetime(2026, 11, 11, 18, 30, tzinfo=timezone.utc))
+    assert ny_ext.in_killzone is True
+    assert ny_ext.session_name == "NY_OVERLAP_KILLZONE"
+
+    # Wednesday 19:30 UTC (02:30 WIB) -> Late NY Session (outside kill zone)
+    ny_late = evaluate_session(datetime(2026, 11, 11, 19, 30, tzinfo=timezone.utc))
+    assert ny_late.in_killzone is False
+    assert ny_late.session_name == "NY_LATE_SESSION"
+
+    # Friday 19:00 UTC -> Friday late guard remains outside kill zone
+    fri_late = evaluate_session(datetime(2026, 11, 13, 19, 0, tzinfo=timezone.utc))
+    assert fri_late.in_killzone is False
+    assert fri_late.session_name == "FRIDAY_LATE_GUARD"
+
     # Wednesday 02:00 UTC -> Asian Session (outside kill zone)
     asian = evaluate_session(datetime(2026, 11, 11, 2, 0, tzinfo=timezone.utc))
     assert asian.in_killzone is False

@@ -12,7 +12,7 @@ def evaluate_session(now_utc: datetime | None = None) -> SessionStatus:
 
     Prime XAUUSD windows (UTC):
     - London Kill Zone: 07:00 - 11:00 UTC (14:00 - 18:00 WIB)
-    - NY / London-NY Overlap: 12:00 - 17:00 UTC (19:00 - 00:00 WIB)
+    - NY / London-NY Overlap: 12:00 - 19:00 UTC (19:00 - 02:00 WIB)
     """
     dt = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
     weekday = dt.weekday()  # Mon=0 .. Sun=6
@@ -67,12 +67,12 @@ def evaluate_session(now_utc: datetime | None = None) -> SessionStatus:
             reason="Active London Kill Zone (07:00-11:00 UTC).",
         )
 
-    if time(12, 0) <= t < time(17, 0):
+    if time(12, 0) <= t < time(19, 0):
         return SessionStatus(
             session_name="NY_OVERLAP_KILLZONE",
             in_killzone=True,
             market_open=True,
-            reason="Active NY / London-NY Overlap Kill Zone (12:00-17:00 UTC).",
+            reason="Active NY / London-NY Overlap Kill Zone (12:00-19:00 UTC).",
         )
 
     if time(11, 0) <= t < time(12, 0):
@@ -83,12 +83,12 @@ def evaluate_session(now_utc: datetime | None = None) -> SessionStatus:
             reason="Outside kill zone: pre-NY lull (11:00-12:00 UTC).",
         )
 
-    if time(17, 0) <= t < time(21, 0):
+    if time(19, 0) <= t < time(21, 0):
         return SessionStatus(
             session_name="NY_LATE_SESSION",
             in_killzone=False,
             market_open=True,
-            reason="Outside kill zone: late NY session (17:00-21:00 UTC).",
+            reason="Outside kill zone: late NY session (19:00-21:00 UTC).",
         )
 
     return SessionStatus(
