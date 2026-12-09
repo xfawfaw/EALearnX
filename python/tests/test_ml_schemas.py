@@ -82,6 +82,7 @@ def test_ml_models_and_settings_defaults(tmp_path):
     assert s.ml_cent_lot_min == 0.36
     assert s.ml_cent_lot_max == 0.50
     assert s.ml_smc_gate_enabled is True
+    assert s.ml_htf_ema_veto is False
     assert s.ml_killzone_threshold_floor == 0.41
     assert s.ml_killzone_threshold_cap == 0.42
     assert s.ml_off_killzone_threshold_boost == 0.02

@@ -56,6 +56,7 @@ def main() -> int:
         "pre_be_timestop_minutes": settings.ml_pre_be_timestop_minutes,
         "h1_df": h1_df,
         "smc_gate_enabled": settings.ml_smc_gate_enabled,
+        "use_htf_veto": settings.ml_htf_ema_veto,
         "killzone_threshold_floor": settings.ml_killzone_threshold_floor,
         "killzone_threshold_cap": settings.ml_killzone_threshold_cap,
         "off_killzone_threshold_boost": settings.ml_off_killzone_threshold_boost,

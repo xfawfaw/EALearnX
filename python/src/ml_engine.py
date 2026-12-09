@@ -124,7 +124,11 @@ class MlSignalRunner:
         short_ok = prob_short >= threshold and prob_short > prob_long
 
         alignment_notes: list[str] = []
-        if mode == "M5_INTRADAY" and "htf_ema_21_50_diff" in features_df.columns:
+        if (
+            self.settings.ml_htf_ema_veto
+            and mode == "M5_INTRADAY"
+            and "htf_ema_21_50_diff" in features_df.columns
+        ):
             htf_diff = float(features_df["htf_ema_21_50_diff"].iloc[-1])
             if long_ok and htf_diff < 0.0:
                 long_ok = False
@@ -460,6 +464,7 @@ class MlSignalRunner:
                 "pre_be_timestop_minutes": self.settings.ml_pre_be_timestop_minutes,
                 "h1_df": h1_df,
                 "smc_gate_enabled": self.settings.ml_smc_gate_enabled,
+                "use_htf_veto": self.settings.ml_htf_ema_veto,
                 "killzone_threshold_floor": self.settings.ml_killzone_threshold_floor,
                 "killzone_threshold_cap": self.settings.ml_killzone_threshold_cap,
                 "off_killzone_threshold_boost": self.settings.ml_off_killzone_threshold_boost,

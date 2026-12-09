@@ -597,6 +597,7 @@ def simulate_finalized_oos_backtest(
     max_sl_usd: float = 15.0,
     pre_be_timestop_minutes: int = 0,
     smc_gate_enabled: bool = True,
+    use_htf_veto: bool = False,
     killzone_threshold_floor: float = 0.41,
     off_killzone_threshold_boost: float = 0.02,
     b2_layering: bool = True,
@@ -619,7 +620,7 @@ def simulate_finalized_oos_backtest(
     ts_arr = features_df["t"].to_numpy(dtype=np.int64)
     htf_diff = (
         features_df["htf_ema_21_50_diff"].to_numpy(dtype=float)
-        if (mode == "M5_INTRADAY" and "htf_ema_21_50_diff" in features_df.columns)
+        if (use_htf_veto and mode == "M5_INTRADAY" and "htf_ema_21_50_diff" in features_df.columns)
         else None
     )
 
@@ -956,6 +957,7 @@ def train_and_validate_mode(
     lot_total: float = 0.02,
     h1_df: pd.DataFrame | None = None,
     smc_gate_enabled: bool = False,
+    use_htf_veto: bool = False,
     killzone_threshold_floor: float = 0.0,
     killzone_threshold_cap: float = 0.0,
     off_killzone_threshold_boost: float = 0.0,
@@ -1062,7 +1064,7 @@ def train_and_validate_mode(
         )
         bar_ok &= kz_flags
 
-    if mode == "M5_INTRADAY" and "htf_ema_21_50_diff" in features_df.columns:
+    if use_htf_veto and mode == "M5_INTRADAY" and "htf_ema_21_50_diff" in features_df.columns:
         htf_diff = features_df["htf_ema_21_50_diff"].to_numpy(dtype=float)
         eligible_mask = np.column_stack([(htf_diff >= 0.0) & bar_ok, (htf_diff <= 0.0) & bar_ok])
     elif not np.all(bar_ok):
@@ -1092,6 +1094,7 @@ def train_and_validate_mode(
             "max_sl_usd": max_sl_usd,
             "pre_be_timestop_minutes": pre_be_timestop_minutes,
             "smc_gate_enabled": smc_gate_enabled,
+            "use_htf_veto": use_htf_veto,
             "killzone_threshold_floor": killzone_threshold_floor,
             "off_killzone_threshold_boost": off_killzone_threshold_boost,
             "b2_layering": b2_layering,

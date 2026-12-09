@@ -494,7 +494,12 @@ def evaluate_smc_ml_gate(
     recent_ssl_sweep = any(b.l < prev_lo and b.c > prev_lo for b in m15_win[-3:])
 
     near_dist = 1.5 * atr
-    h1_pd = s_h1.premium_discount_ratio
+    h1_span = s_h1.swing_high - s_h1.swing_low
+    h1_pd = (
+        round(max(0.0, min(1.0, (px - s_h1.swing_low) / h1_span)), 3)
+        if h1_span > 0.0
+        else s_h1.premium_discount_ratio
+    )
     m15_pd = s_m15.premium_discount_ratio
     margin = prob - opp_prob
 

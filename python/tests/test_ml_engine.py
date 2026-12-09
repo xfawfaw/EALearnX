@@ -453,7 +453,7 @@ def test_v3_smc_gate_trend_midrange_and_counter_trend() -> None:
     for k in range(27, 32):
         trend_rows[k] = (3661.0 + (k - 27) * 0.6, 3662.2 + (k - 27) * 0.6, 3660.5 + (k - 27) * 0.6, 3661.8 + (k - 27) * 0.6)
     h1_bear_closes = [
-        3700, 3705, 3710, 3704, 3696, 3688, 3680, 3686, 3692, 3695, 3690, 3682, 3674, 3665, 3655, 3662, 3668, 3673
+        3700, 3705, 3710, 3704, 3696, 3688, 3680, 3686, 3692, 3695, 3690, 3682, 3674, 3665, 3640, 3646, 3650, 3652
     ]
     h1_bear_df = _make_df(
         [(c - 1.0, c + 1.5, c - 1.5, c) for c in h1_bear_closes],
@@ -463,6 +463,7 @@ def test_v3_smc_gate_trend_midrange_and_counter_trend() -> None:
     res_trend = evaluate_smc_ml_gate("SHORT", trend_df, h1_bear_df, prob=0.45, opp_prob=0.36, atr_m15=3.0)
     assert res_trend.allowed is True
     assert res_trend.path == "inst_trend"
+    assert res_trend.h1_pd >= 0.35  # live M15 bounce (3664.2) updates h1_pd even when H1 closed low (3652)
     assert "BearOB" in res_trend.factors
 
     # 3) Bullish HTF uptrend (HH/HL) + extreme Premium + BSL sweep at top:
