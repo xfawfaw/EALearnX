@@ -71,8 +71,12 @@ class Settings(BaseSettings):
     ml_min_sl_usd: float = Field(default=8.5, ge=0.0)
     ml_max_sl_usd: float = Field(default=15.0, gt=0.0)
     ml_pre_be_timestop_minutes: int = Field(default=30, ge=0, le=240)
-    ml_cent_lot_min: float = Field(default=0.36, gt=0.0)
-    ml_cent_lot_max: float = Field(default=0.50, gt=0.0)
+    ml_cent_lot_min: float = Field(default=0.42, gt=0.0)
+    ml_cent_lot_max: float = Field(default=0.56, gt=0.0)
+    ml_lot_scale_base_equity: float = Field(default=5000.0, ge=0.0)
+    ml_lot_scale_min_mult: float = Field(default=0.50, gt=0.0)
+    ml_lot_scale_max_mult: float = Field(default=1.50, gt=0.0)
+    ml_lot_hard_cap: float = Field(default=0.84, gt=0.0)
     ml_smc_gate_enabled: bool = True
     ml_htf_ema_veto: bool = Field(default=False)
     ml_killzone_threshold_floor: float = Field(default=0.41, ge=0.0, le=0.95)
@@ -140,6 +144,22 @@ class Settings(BaseSettings):
             if m.strip().upper() in valid
         ]
         return modes or ["M5_INTRADAY"]  # type: ignore[return-value]
+
+    def compute_equity_lot_multiplier(self, equity: float | None) -> float:
+        """Return bounded equity-proportional lot multiplier (0.50x..1.50x around base equity)."""
+        if self.ml_lot_scale_base_equity <= 0.0 or equity is None or equity <= 0.0:
+            return 1.0
+        low = self.ml_lot_scale_min_mult
+        high = max(low, self.ml_lot_scale_max_mult)
+        return max(low, min(high, float(equity) / self.ml_lot_scale_base_equity))
+
+    def estimate_scaled_lot(self, lot_scale: float, equity: float | None = None) -> tuple[float, float]:
+        """Return (estimated_lot, equity_multiplier) matching MQL5 CalculateLotSize."""
+        mult = self.compute_equity_lot_multiplier(equity)
+        clamped = max(0.0, min(1.0, float(lot_scale)))
+        base = self.ml_cent_lot_min + clamped * max(0.0, self.ml_cent_lot_max - self.ml_cent_lot_min)
+        est = round(min(self.ml_lot_hard_cap, max(0.02, base * mult)), 2)
+        return est, mult
 
     @property
     def bridge_dir(self) -> Path:

@@ -30,16 +30,21 @@ input group "=== Risk & Exness Safety ==="
 input ENUM_LOT_MODE InpLotMode            = LOT_DYNAMIC_RISK; // Lot Sizing Mode
 input double        InpFixedLot           = 0.05;             // Starter Fixed Lot (used when LOT_FIXED)
 input double        InpRiskPercent        = 8.0;              // Risk per trade (% of equity fallback when lot_scale unset)
-input double        InpMaxLotSize         = 0.50;             // Hard max lot cap (0.50 Cent lot at 100% confluence)
+input double        InpMaxLotSize         = 0.84;             // Hard max lot cap (0.56 * 1.50x max equity scale)
 input double        InpMaxSpreadUSD       = 0.60;             // Max allowed spread in USD (e.g. 0.60 = 60 cents)
-input double        InpMaxDailyLossPct    = 10.0;             // Daily max loss halt (% of day start equity)
+input double        InpMaxDailyLossPct    = 15.0;             // Daily max REALIZED balance loss halt (% of day start)
+input double        InpEmergencyFloatLossPct = 20.0;          // Emergency FLOATING equity loss halt (% of day start; 0=off)
 input int           InpMaxOpenPositions   = 4;                // Max concurrent unheld BE-locked pyramid positions (B2: up to 4)
 input int           InpMaxPendingOrders   = 2;                // Max concurrent pending orders (legacy AI limit mode)
 input bool          InpCloseOnOppositeBias= false;            // Close open trade if AI reverses strongly
 
 input group "=== Variant E: Split TP1/TP2 + Post-TP1 Runner Trail ==="
 input bool   InpUsePartialTP        = true;          // Enable 50% partial close at TP1 + BE + breathing ATR runner trail
-input double InpMinSplitLot         = 0.36;          // Minimum lot floor (0.36 Cent lot; scales 0.36-0.50 by confluence)
+input double InpMinSplitLot         = 0.42;          // Base min Cent lot at InpLotScaleBaseEq (scales 0.42-0.56)
+input double InpBaseLotMax          = 0.56;          // Base max Cent lot at InpLotScaleBaseEq (before equity mult)
+input double InpLotScaleBaseEq      = 5000.0;        // Equity anchor for dynamic lot scaling (0=disabled)
+input double InpLotScaleMinMult     = 0.50;          // Drawdown lot scale floor (0.50x -> 0.21-0.28)
+input double InpLotScaleMaxMult     = 1.50;          // Growth lot scale cap (1.50x -> 0.63-0.84)
 input double InpPostTP1_BE_USD      = 0.30;          // BE profit lock buffer (+USD) immediately after TP1 hits
 input double InpRunnerTrailStepUSD  = 0.25;          // Min SL ratchet step while trailing runner after TP1 (USD)
 input int    InpPreBeTimeStopMin    = 30;            // Pre-BE adverse time-stop in minutes (0=off; cuts underwater pre-TP1 trades)
@@ -134,13 +139,17 @@ void UpdateDailyRiskState()
 
    if(g_daily_start_eq > 0.0 && !g_daily_halt)
      {
-      double eq = AccountInfoDouble(ACCOUNT_EQUITY);
-      double pnl_pct = ((eq - g_daily_start_eq) / g_daily_start_eq) * 100.0;
-      if(pnl_pct <= -InpMaxDailyLossPct)
+      double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+      double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
+      double realized_pct = ((bal - g_daily_start_eq) / g_daily_start_eq) * 100.0;
+      double floating_pct = ((eq  - g_daily_start_eq) / g_daily_start_eq) * 100.0;
+      if(realized_pct <= -InpMaxDailyLossPct ||
+         (InpEmergencyFloatLossPct > 0.0 && floating_pct <= -InpEmergencyFloatLossPct))
         {
          g_daily_halt = true;
          SaveDailyRiskState();
-         PrintFormat("[EA-LearningX] DAILY LOSS HALT TRIPPED: eq=%.2f start=%.2f (%.2f%%)", eq, g_daily_start_eq, pnl_pct);
+         PrintFormat("[EA-LearningX] DAILY LOSS HALT TRIPPED: bal=%.2f eq=%.2f start=%.2f (real=%.2f%% float=%.2f%%)",
+                     bal, eq, g_daily_start_eq, realized_pct, floating_pct);
         }
      }
   }
@@ -220,6 +229,23 @@ double ClampLotWithMargin(const double raw_lots, const double entry_price, const
   }
 
 //+------------------------------------------------------------------+
+//| Helper: Dynamic equity-proportional lot multiplier               |
+//+------------------------------------------------------------------+
+double GetEquityLotMultiplier()
+  {
+   if(InpLotScaleBaseEq <= 0.0)
+      return 1.0;
+   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(eq <= 0.0)
+      eq = AccountInfoDouble(ACCOUNT_BALANCE);
+   if(eq <= 0.0)
+      return 1.0;
+   double min_m = (InpLotScaleMinMult > 0.0) ? InpLotScaleMinMult : 0.50;
+   double max_m = MathMax(min_m, InpLotScaleMaxMult);
+   return MathMax(min_m, MathMin(max_m, eq / InpLotScaleBaseEq));
+  }
+
+//+------------------------------------------------------------------+
 //| Helper: Deterministic lot sizing (confluence range or SL risk)   |
 //+------------------------------------------------------------------+
 double CalculateLotSize(const double entry_price, const double sl_price, const ENUM_ORDER_TYPE order_type, const double lot_scale = -1.0)
@@ -232,9 +258,12 @@ double CalculateLotSize(const double entry_price, const double sl_price, const E
       double clamped_scale = MathMax(0.0, MathMin(1.0, lot_scale));
       double range_min     = (InpMinSplitLot > 0.0) ? InpMinSplitLot : SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
       if(range_min <= 0.0) range_min = 0.01;
-      double range_max     = MathMax(range_min, InpMaxLotSize);
-      double scaled_lots   = range_min + clamped_scale * (range_max - range_min);
-      return ClampLotWithMargin(scaled_lots, entry_price, order_type);
+      double range_max     = MathMax(range_min, (InpBaseLotMax > 0.0) ? InpBaseLotMax : InpMaxLotSize);
+      double eq_mult       = GetEquityLotMultiplier();
+      double scaled_lots   = (range_min + clamped_scale * (range_max - range_min)) * eq_mult;
+      if(InpUsePartialTP)
+         scaled_lots = MathMax(0.02, scaled_lots);
+      return ClampLotWithMargin(scaled_lots, entry_price, order_type, true);
      }
 
    double sl_dist = MathAbs(entry_price - sl_price);
@@ -1370,11 +1399,11 @@ void UpdateChartComment()
       "=== EA-LearningX (%s) ===\n"
       "Status: %s | AI Bias: %s | Currency: %s\n"
       "Equity: %.2f %s | Daily PnL: %+.2f %s | Spread: $%.2f\n"
-      "Open (ML): %d | Kept (Hold): %d | Pending: %d\n"
+      "Open (ML): %d | Kept (Hold): %d | Pending: %d | Scale: %.2fx\n"
       "Note: %s",
       _Symbol, status, g_ai_bias, acct_ccy, eq, acct_ccy, pnl, acct_ccy,
       SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID),
-      active_open, held_pos, pending_ord, g_ai_reason
+      active_open, held_pos, pending_ord, GetEquityLotMultiplier(), g_ai_reason
    ));
   }
 

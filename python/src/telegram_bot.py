@@ -371,9 +371,9 @@ class TelegramController:
         ]
         if ml_prediction is not None:
             p = ml_prediction
-            c_min, c_max = self.settings.ml_cent_lot_min, self.settings.ml_cent_lot_max
-            est_lot = round(c_min + max(0.0, min(1.0, p.lot_scale)) * max(0.0, c_max - c_min), 2)
-            lot_part = f" · <b>LOT</b> <code>{est_lot:.2f}</code>" if p.order_intent != "NONE" else ""
+            ea_state = self.bridge.read_ea_state()
+            est_lot, eq_mult = self.settings.estimate_scaled_lot(p.lot_scale, ea_state.equity if ea_state else None)
+            lot_part = f" · <b>LOT</b> <code>{est_lot:.2f}</code> <i>({eq_mult:.2f}x)</i>" if p.order_intent != "NONE" else ""
             lines.append(
                 f"<b>ENGINE</b>   <code>{p.mode} · {p.order_intent}</code> · L<code>{p.prob_long:.0%}</code>/S<code>{p.prob_short:.0%}</code> (th<code>{p.threshold:.0%}</code>){lot_part}"
             )
@@ -552,11 +552,15 @@ class TelegramController:
         ccy = self._resolve_account_currency()
         kz_floor = self.settings.ml_killzone_threshold_floor
         boost = self.settings.ml_off_killzone_threshold_boost
+        ea_state = self.bridge.read_ea_state()
+        eq_mult = self.settings.compute_equity_lot_multiplier(ea_state.equity if ea_state else None)
+        lot_lo = self.settings.ml_cent_lot_min * eq_mult
+        lot_hi = min(self.settings.ml_lot_hard_cap, self.settings.ml_cent_lot_max * eq_mult)
         lines = [
             "<code>┌──────────────────────────┐</code>",
             "<code>│</code>  <b>ML MODELS · V3+B2</b>       <code>│</code>",
             "<code>└──────────────────────────┘</code>",
-            f"<b>ACTIVE</b>  <code>{self.runtime.strategy_mode} (V3 SMC + B2 · {self.settings.ml_cent_lot_min:.2f}-{self.settings.ml_cent_lot_max:.2f})</code>",
+            f"<b>ACTIVE</b>  <code>{self.runtime.strategy_mode} (V3 SMC + B2 · {lot_lo:.2f}-{lot_hi:.2f} · {eq_mult:.2f}x)</code>",
         ]
         for mode_name in ("M15_PRECISION", "M5_INTRADAY"):
             bundle = (
@@ -1375,9 +1379,8 @@ class TelegramController:
 
         self.journal.record_ml_signal(pred, sig, evaluate_session().session_name)
         market = self.bridge.read_market_context()
-        c_min = self.settings.ml_cent_lot_min
-        c_max = self.settings.ml_cent_lot_max
-        est_lot = round(c_min + max(0.0, min(1.0, sig.lot_scale)) * max(0.0, c_max - c_min), 2)
+        ea_state = self.bridge.read_ea_state()
+        est_lot, eq_mult = self.settings.estimate_scaled_lot(sig.lot_scale, ea_state.equity if ea_state else None)
         if sig.trade_allowed:
             side_dot = "▲ BUY" if sig.order_intent == "MARKET_BUY" else "▼ SELL"
             sl_d = abs(pred.entry_price - sig.sl_price) if sig.sl_price > 0 else 0.0
@@ -1387,7 +1390,7 @@ class TelegramController:
             lines = [
                 f"<b>{side_dot} · {pred.mode}</b>  <code>{pred.timeframe}</code>",
                 "──────────────────",
-                f"<b>ENTRY</b>   <code>{pred.entry_price:.2f}</code>  ·  <b>LOT</b> <code>{est_lot:.2f}</code> <i>({sig.lot_scale:.0%})</i>",
+                f"<b>ENTRY</b>   <code>{pred.entry_price:.2f}</code>  ·  <b>LOT</b> <code>{est_lot:.2f}</code> <i>({sig.lot_scale:.0%} · {eq_mult:.2f}x)</i>",
                 f"<b>SL</b>      <code>{sig.sl_price:.2f}</code>  <i>(-${sl_d:.2f})</i>",
             ]
             if sig.tp1_price > 0:

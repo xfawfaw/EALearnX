@@ -80,10 +80,40 @@ def test_ml_models_and_settings_defaults(tmp_path):
     assert s.ml_min_sl_usd == 8.5
     assert s.ml_max_sl_usd == 15.0
     assert s.ml_pre_be_timestop_minutes == 30
-    assert s.ml_cent_lot_min == 0.36
-    assert s.ml_cent_lot_max == 0.50
+    assert s.ml_cent_lot_min == 0.42
+    assert s.ml_cent_lot_max == 0.56
+    assert s.ml_lot_scale_base_equity == 5000.0
+    assert s.ml_lot_scale_min_mult == 0.50
+    assert s.ml_lot_scale_max_mult == 1.50
+    assert s.ml_lot_hard_cap == 0.84
     assert s.ml_smc_gate_enabled is True
     assert s.ml_htf_ema_veto is False
     assert s.ml_killzone_threshold_floor == 0.41
     assert s.ml_killzone_threshold_cap == 0.42
     assert s.ml_off_killzone_threshold_boost == 0.02
+
+
+def test_dynamic_equity_lot_scaling(tmp_path) -> None:
+    s = Settings(_env_file=None, ml_models_dir=tmp_path / "models")
+    assert s.compute_equity_lot_multiplier(None) == 1.0
+    assert s.estimate_scaled_lot(0.0, None) == (0.42, 1.0)
+    assert s.estimate_scaled_lot(1.0, None) == (0.56, 1.0)
+
+    assert s.compute_equity_lot_multiplier(3500.0) == 0.70
+    assert s.estimate_scaled_lot(0.0, 3500.0) == (0.29, 0.70)
+    assert s.estimate_scaled_lot(1.0, 3500.0) == (0.39, 0.70)
+
+    assert s.compute_equity_lot_multiplier(1500.0) == 0.50
+    assert s.estimate_scaled_lot(0.0, 1500.0) == (0.21, 0.50)
+    assert s.estimate_scaled_lot(1.0, 1500.0) == (0.28, 0.50)
+
+    assert s.compute_equity_lot_multiplier(6000.0) == 1.20
+    assert s.estimate_scaled_lot(0.0, 6000.0) == (0.50, 1.20)
+    assert s.estimate_scaled_lot(1.0, 6000.0) == (0.67, 1.20)
+
+    assert s.compute_equity_lot_multiplier(9000.0) == 1.50
+    assert s.estimate_scaled_lot(0.0, 9000.0) == (0.63, 1.50)
+    assert s.estimate_scaled_lot(1.0, 9000.0) == (0.84, 1.50)
+
+    s_disabled = Settings(_env_file=None, ml_models_dir=tmp_path / "models", ml_lot_scale_base_equity=0.0)
+    assert s_disabled.compute_equity_lot_multiplier(9000.0) == 1.0
