@@ -26,40 +26,18 @@ input long   InpMagicNumber         = 20261114;      // Magic Number
 input string InpBridgeFolder        = "EA-LearningX";// Subfolder inside Common\Files
 input int    InpTimerSeconds        = 2;             // Bridge poll & state sync interval (sec)
 
-input group "=== M1 Momentum & Tight Trailing Engine ==="
-input bool          InpUseSarEngine       = false;            // Enable fast M1 Tight Trailing Engine (off in ML mode)
-input bool          InpAllowInstantFlip   = false;            // False=Trend-only (no chop whip-flips), True=SAR flip
+input group "=== Risk & Exness Safety ==="
 input ENUM_LOT_MODE InpLotMode            = LOT_DYNAMIC_RISK; // Lot Sizing Mode
 input double        InpFixedLot           = 0.05;             // Starter Fixed Lot (used when LOT_FIXED)
-input double        InpMinAdxM1           = 22.0;             // Min M1 ADX(14) trend strength to enter (0=off)
-input double        InpMinAtrM1_USD       = 0.35;             // Min M1 ATR(14) volatility to avoid dead chop
-input double        InpSAR_MinTrailUSD    = 0.65;             // Min Tight Trail / SL distance (USD)
-input double        InpSAR_MaxTrailUSD    = 1.10;             // Max Tight Trail / SL distance (USD)
-input double        InpSAR_TrailStepUSD   = 0.05;             // Trailing SL ratchet step (USD)
-input double        InpSAR_SpreadMult     = 2.6;              // Min trail multiple of spread
-input double        InpTightBE_TriggerUSD = 0.45;             // Profit (USD move) to trigger instant BE lock
-input double        InpTightBE_LockUSD    = 0.15;             // Locked profit buffer at BE (USD)
-input double        InpSAR_HardSL_USD     = 0.0;              // Extra Hard SL if InpAllowInstantFlip=true (0=use tight SL)
-input int           InpSAR_FlipCooldownSec= 15;               // Post-close cooldown before next entry (sec)
+input double        InpRiskPercent        = 8.0;              // Risk per trade (% of equity fallback when lot_scale unset)
+input double        InpMaxLotSize         = 0.50;             // Hard max lot cap (0.50 Cent lot at 100% confluence)
+input double        InpMaxSpreadUSD       = 0.60;             // Max allowed spread in USD (e.g. 0.60 = 60 cents)
+input double        InpMaxDailyLossPct    = 10.0;             // Daily max loss halt (% of day start equity)
+input int           InpMaxOpenPositions   = 4;                // Max concurrent unheld BE-locked pyramid positions (B2: up to 4)
+input int           InpMaxPendingOrders   = 2;                // Max concurrent pending orders (legacy AI limit mode)
+input bool          InpCloseOnOppositeBias= false;            // Close open trade if AI reverses strongly
 
-input group "=== Risk & Exness Safety ==="
-input double InpRiskPercent         = 8.0;           // Risk per trade (% of equity fallback when lot_scale unset)
-input double InpMaxLotSize          = 0.50;          // Hard max lot cap (0.50 Cent lot at 100% confluence)
-input double InpMaxSpreadUSD        = 0.60;          // Max allowed spread in USD (e.g. 0.60 = 60 cents)
-input double InpMaxDailyLossPct     = 10.0;          // Daily max loss halt (% of day start equity)
-input int    InpMaxOpenPositions    = 4;             // Max concurrent unheld BE-locked pyramid positions (B2: up to 4)
-input int    InpMaxPendingOrders    = 2;             // Max concurrent pending orders (legacy AI limit mode)
-input bool   InpCloseOnOppositeBias = false;         // Close open trade if AI reverses strongly
-
-input group "=== Break-Even & Trailing (USD) (Legacy Mode) ==="
-input bool   InpUseAutoBE           = false;         // Enable automatic Break-Even (off; Variant E handles post-TP1 BE)
-input double InpBE_TriggerR         = 0.7;           // Move to BE when profit >= N * initial SL risk
-input double InpBE_BufferUSD        = 0.25;          // Lock-in profit buffer at BE (USD)
-input bool   InpUseTrailing         = false;         // Trail SL after BE is active (off; Variant E handles runner trail)
-input double InpTrailingDistUSD     = 4.00;          // Trailing distance behind price (USD)
-input double InpTrailingStepUSD     = 1.00;          // Min step before modifying SL (USD)
-
-input group "=== Variant E: 0.02 Split TP1/TP2 + Post-TP1 Runner Trail ==="
+input group "=== Variant E: Split TP1/TP2 + Post-TP1 Runner Trail ==="
 input bool   InpUsePartialTP        = true;          // Enable 50% partial close at TP1 + BE + breathing ATR runner trail
 input double InpMinSplitLot         = 0.36;          // Minimum lot floor (0.36 Cent lot; scales 0.36-0.50 by confluence)
 input double InpPostTP1_BE_USD      = 0.30;          // BE profit lock buffer (+USD) immediately after TP1 hits
@@ -83,7 +61,7 @@ string   g_context_path;
 string   g_last_signal_id   = "";
 string   g_last_command_id  = "";
 string   g_ai_bias          = "NEUTRAL";
-string   g_ai_reason        = "M1 Trailing SAR Ready";
+string   g_ai_reason        = "ML Variant E Ready";
 bool     g_paused_by_user   = false;
 long     g_blackout_until   = 0;
 
@@ -91,14 +69,6 @@ int      g_last_day_of_year = -1;
 double   g_daily_start_eq   = 0.0;
 bool     g_daily_halt       = false;
 datetime g_last_context_bar = 0;
-
-int      g_atr_m1_handle    = INVALID_HANDLE;
-int      g_adx_m1_handle    = INVALID_HANDLE;
-int      g_ema_fast_handle  = INVALID_HANDLE;
-int      g_ema_slow_handle  = INVALID_HANDLE;
-int      g_ema_mid_handle   = INVALID_HANDLE;
-datetime g_last_sar_action  = 0;
-double   g_last_sar_dist    = 0.80;
 
 //+------------------------------------------------------------------+
 //| Helper: Normalize price to symbol digits & tick size             |
@@ -127,25 +97,51 @@ void ConfigureFillingMode()
   }
 
 //+------------------------------------------------------------------+
-//| Helper: Check/reset daily equity baseline                        |
+//| Helper: Check/reset/persist daily equity baseline & halt state   |
 //+------------------------------------------------------------------+
+string DailyDoyKey()     { return "LX_DAY_DOY_"  + IntegerToString(InpMagicNumber); }
+string DailyStartEqKey() { return "LX_DAY_EQ_"   + IntegerToString(InpMagicNumber); }
+string DailyHaltKey()    { return "LX_DAY_HALT_" + IntegerToString(InpMagicNumber); }
+
+void SaveDailyRiskState()
+  {
+   GlobalVariableSet(DailyDoyKey(), (double)g_last_day_of_year);
+   GlobalVariableSet(DailyStartEqKey(), g_daily_start_eq);
+   GlobalVariableSet(DailyHaltKey(), g_daily_halt ? 1.0 : 0.0);
+  }
+
+void LoadDailyRiskState()
+  {
+   if(GlobalVariableCheck(DailyDoyKey()))
+      g_last_day_of_year = (int)MathRound(GlobalVariableGet(DailyDoyKey()));
+   if(GlobalVariableCheck(DailyStartEqKey()))
+      g_daily_start_eq = GlobalVariableGet(DailyStartEqKey());
+   if(GlobalVariableCheck(DailyHaltKey()))
+      g_daily_halt = (GlobalVariableGet(DailyHaltKey()) >= 0.5);
+  }
+
 void UpdateDailyRiskState()
   {
    MqlDateTime dt;
    TimeToStruct(TimeGMT(), dt);
-   if(g_last_day_of_year != dt.day_of_year)
+   if(g_last_day_of_year != dt.day_of_year || g_daily_start_eq <= 0.0)
      {
       g_last_day_of_year = dt.day_of_year;
       g_daily_start_eq   = AccountInfoDouble(ACCOUNT_BALANCE);
       g_daily_halt       = false;
+      SaveDailyRiskState();
      }
 
-   if(g_daily_start_eq > 0.0)
+   if(g_daily_start_eq > 0.0 && !g_daily_halt)
      {
       double eq = AccountInfoDouble(ACCOUNT_EQUITY);
       double pnl_pct = ((eq - g_daily_start_eq) / g_daily_start_eq) * 100.0;
       if(pnl_pct <= -InpMaxDailyLossPct)
+        {
          g_daily_halt = true;
+         SaveDailyRiskState();
+         PrintFormat("[EA-LearningX] DAILY LOSS HALT TRIPPED: eq=%.2f start=%.2f (%.2f%%)", eq, g_daily_start_eq, pnl_pct);
+        }
      }
   }
 
@@ -342,13 +338,13 @@ void ForceBreakEvenNow()
 
       if(g_pos.PositionType() == POSITION_TYPE_BUY)
         {
-         double target_sl = NormPrice(open_p + InpBE_BufferUSD);
+         double target_sl = NormPrice(open_p + InpPostTP1_BE_USD);
          if(bid - target_sl > stops_dist && (cur_sl == 0.0 || target_sl > cur_sl))
             g_trade.PositionModify(g_pos.Ticket(), target_sl, cur_tp);
         }
       else if(g_pos.PositionType() == POSITION_TYPE_SELL)
         {
-         double target_sl = NormPrice(open_p - InpBE_BufferUSD);
+         double target_sl = NormPrice(open_p - InpPostTP1_BE_USD);
          if(target_sl - ask > stops_dist && (cur_sl == 0.0 || target_sl < cur_sl))
             g_trade.PositionModify(g_pos.Ticket(), target_sl, cur_tp);
         }
@@ -509,69 +505,6 @@ void ManageOpenPositions()
                            ticket, elapsed_sec, (g_pos.PositionType() == POSITION_TYPE_BUY ? bid : ask), open_p);
               }
             continue;
-           }
-        }
-
-      if(g_pos.PositionType() == POSITION_TYPE_BUY)
-        {
-         bool be_applied = (cur_sl >= open_p && cur_sl > 0.0);
-
-         // 1. Auto Break-Even
-         if(InpUseAutoBE && !be_applied && cur_sl > 0.0 && cur_sl < open_p)
-           {
-            double init_risk = open_p - cur_sl;
-            if(bid >= open_p + init_risk * InpBE_TriggerR)
-              {
-               double be_sl = NormPrice(open_p + InpBE_BufferUSD);
-               if(bid - be_sl > stops_dist && be_sl > cur_sl)
-                 {
-                  if(g_trade.PositionModify(ticket, be_sl, cur_tp))
-                    {
-                     PrintFormat("[EA-LearningX] BE applied on BUY #%I64u -> SL=%.2f", ticket, be_sl);
-                     cur_sl = be_sl;
-                     be_applied = true;
-                    }
-                 }
-              }
-           }
-
-         // 2. Trailing Stop after BE
-         if(InpUseTrailing && be_applied)
-           {
-            double trail_sl = NormPrice(bid - InpTrailingDistUSD);
-            if(trail_sl > cur_sl + InpTrailingStepUSD && (bid - trail_sl) > stops_dist)
-               g_trade.PositionModify(ticket, trail_sl, cur_tp);
-           }
-        }
-      else if(g_pos.PositionType() == POSITION_TYPE_SELL)
-        {
-         bool be_applied = (cur_sl > 0.0 && cur_sl <= open_p);
-
-         // 1. Auto Break-Even
-         if(InpUseAutoBE && !be_applied && cur_sl > open_p)
-           {
-            double init_risk = cur_sl - open_p;
-            if(ask <= open_p - init_risk * InpBE_TriggerR)
-              {
-               double be_sl = NormPrice(open_p - InpBE_BufferUSD);
-               if(be_sl - ask > stops_dist && (cur_sl == 0.0 || be_sl < cur_sl))
-                 {
-                  if(g_trade.PositionModify(ticket, be_sl, cur_tp))
-                    {
-                     PrintFormat("[EA-LearningX] BE applied on SELL #%I64u -> SL=%.2f", ticket, be_sl);
-                     cur_sl = be_sl;
-                     be_applied = true;
-                    }
-                 }
-              }
-           }
-
-         // 2. Trailing Stop after BE
-         if(InpUseTrailing && be_applied)
-           {
-            double trail_sl = NormPrice(ask + InpTrailingDistUSD);
-            if((cur_sl == 0.0 || trail_sl < cur_sl - InpTrailingStepUSD) && (trail_sl - ask) > stops_dist)
-               g_trade.PositionModify(ticket, trail_sl, cur_tp);
            }
         }
      }
@@ -811,10 +744,10 @@ bool IsPendingOrderType(const ENUM_ORDER_TYPE t)
            t == ORDER_TYPE_BUY_STOP  || t == ORDER_TYPE_SELL_STOP);
   }
 
-void CountSarOrders(int &sar_open, int &sar_pending, int &held_open)
+void CountEaOrders(int &active_open, int &pending_ord, int &held_open)
   {
-   sar_open    = 0;
-   sar_pending = 0;
+   active_open = 0;
+   pending_ord = 0;
    held_open   = 0;
 
    for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -824,13 +757,13 @@ void CountSarOrders(int &sar_open, int &sar_pending, int &held_open)
       if(IsHeldPosition(g_pos.Ticket(), g_pos.Comment()))
          held_open++;
       else
-         sar_open++;
+         active_open++;
      }
 
    for(int i = OrdersTotal() - 1; i >= 0; i--)
      {
       if(g_ord.SelectByIndex(i) && g_ord.Symbol() == _Symbol && g_ord.Magic() == InpMagicNumber && IsPendingOrderType(g_ord.OrderType()))
-         sar_pending++;
+         pending_ord++;
      }
   }
 
@@ -872,13 +805,13 @@ void ProcessCommands()
    else if(action == "PAUSE")
       g_paused_by_user = true;
    else if(action == "RESUME")
-     {
       g_paused_by_user = false;
-      if(g_daily_halt)
-        {
-         g_daily_halt = false;
-         g_daily_start_eq = AccountInfoDouble(ACCOUNT_EQUITY);
-        }
+   else if(action == "UNLOCK_HALT")
+     {
+      g_daily_halt = false;
+      g_daily_start_eq = AccountInfoDouble(ACCOUNT_EQUITY);
+      SaveDailyRiskState();
+      Print("[EA-LearningX] Daily loss halt explicitly unlocked via Telegram.");
      }
    else if(action == "HOLD_TICKET" && cmd_ticket > 0)
       SetHeldPosition((ulong)cmd_ticket, true);
@@ -953,9 +886,6 @@ void ProcessAiSignal()
         }
      }
 
-   if(InpUseSarEngine)
-      return;
-
    if(!trade_allowed || intent == "NONE")
       return;
 
@@ -1027,13 +957,15 @@ void ProcessAiSignal()
         }
 
       double entry = is_buy ? ask : bid;
-      if(sl_price <= 0.0)
-         sl_price = is_buy ? (entry - InpFallbackSL_USD) : (entry + InpFallbackSL_USD);
-      if(tp_price <= 0.0)
-         tp_price = is_buy ? (entry + InpFallbackTP_USD) : (entry - InpFallbackTP_USD);
+      double ref_px = (limit_price > 0.0) ? limit_price : entry;
+      double sl_dist = (sl_price > 0.0) ? MathAbs(ref_px - sl_price) : InpFallbackSL_USD;
+      double tp_dist = (tp_price > 0.0) ? MathAbs(tp_price - ref_px) : InpFallbackTP_USD;
+      double tp1_dist = (tp1_price > 0.0) ? MathAbs(tp1_price - ref_px) : 0.0;
 
-      sl_price = NormPrice(sl_price);
-      tp_price = NormPrice(tp_price);
+      sl_price = NormPrice(is_buy ? (entry - sl_dist) : (entry + sl_dist));
+      tp_price = NormPrice(is_buy ? (entry + tp_dist) : (entry - tp_dist));
+      if(tp1_dist > _Point)
+         tp1_price = NormPrice(is_buy ? (entry + tp1_dist) : (entry - tp1_dist));
 
       // Validate SL/TP side
       if(is_buy && (sl_price >= entry - stops_dist || tp_price <= entry + stops_dist))
@@ -1063,13 +995,17 @@ void ProcessAiSignal()
         {
          if(gen_at > 0)
             SetLastExecutedSigTs(gen_at);
-         PrintFormat("[EA-LearningX] %s executed: lots=%.2f sl=%.2f tp1=%.2f tp2=%.2f trail=%.2f max_hold=%I64d",
-                     intent, lots, sl_price, tp1_price, tp_price, trail_atr_usd, max_hold_until);
+         double fill_px = (g_trade.ResultPrice() > 0.0) ? g_trade.ResultPrice() : entry;
+         double fill_tp1 = (tp1_dist > _Point)
+                           ? NormPrice(is_buy ? (fill_px + tp1_dist) : (fill_px - tp1_dist))
+                           : tp1_price;
+         PrintFormat("[EA-LearningX] %s executed: fill=%.2f lots=%.2f sl=%.2f tp1=%.2f tp2=%.2f trail=%.2f max_hold=%I64d",
+                     intent, fill_px, lots, sl_price, fill_tp1, tp_price, trail_atr_usd, max_hold_until);
          ulong opened_ticket = g_trade.ResultOrder();
          if(opened_ticket > 0 && PositionSelectByTicket(opened_ticket))
            {
             if(max_hold_until > 0) SetMaxHoldUntil(opened_ticket, max_hold_until);
-            SetTicketVariantE(opened_ticket, tp1_price, trail_atr_usd);
+            SetTicketVariantE(opened_ticket, fill_tp1, trail_atr_usd);
            }
          else
            {
@@ -1079,7 +1015,7 @@ void ProcessAiSignal()
                  {
                   ulong pt = g_pos.Ticket();
                   if(max_hold_until > 0 && GetMaxHoldUntil(pt) == 0) SetMaxHoldUntil(pt, max_hold_until);
-                  if(GetTicketTP1(pt) == 0.0) SetTicketVariantE(pt, tp1_price, trail_atr_usd);
+                  if(GetTicketTP1(pt) == 0.0) SetTicketVariantE(pt, fill_tp1, trail_atr_usd);
                  }
               }
            }
@@ -1271,11 +1207,12 @@ void ExportEaState()
 
       bool is_held = IsHeldPosition(g_pos.Ticket(), g_pos.Comment());
       pos_json += StringFormat(
-         "{\"ticket\":%I64u,\"type\":\"%s\",\"volume\":%.2f,\"open_price\":%.2f,\"sl\":%.2f,\"tp\":%.2f,\"profit\":%.2f,\"be_applied\":%s,\"held\":%s}",
+         "{\"ticket\":%I64u,\"type\":\"%s\",\"volume\":%.2f,\"open_price\":%.2f,\"sl\":%.2f,\"tp\":%.2f,\"profit\":%.2f,\"be_applied\":%s,\"held\":%s,\"comment\":\"%s\"}",
          g_pos.Ticket(), ptype, g_pos.Volume(), g_pos.PriceOpen(),
          g_pos.StopLoss(), g_pos.TakeProfit(), g_pos.Profit() + g_pos.Swap(),
          be_done ? "true" : "false",
-         is_held ? "true" : "false"
+         is_held ? "true" : "false",
+         JsonEscape(g_pos.Comment())
       );
      }
    pos_json += "]";
@@ -1409,369 +1346,20 @@ void ExportMarketContext(const bool force = false)
   }
 
 //+------------------------------------------------------------------+
-//| Compute smart spread-safe tight trail distance (USD)             |
-//+------------------------------------------------------------------+
-double GetSmartSarDistanceUSD()
-  {
-   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   double spread = MathMax(0.0, ask - bid);
-   double stops_dist = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
-
-   double atr_m1 = 0.0;
-   if(g_atr_m1_handle != INVALID_HANDLE)
-     {
-      double buf[];
-      if(CopyBuffer(g_atr_m1_handle, 0, 1, 1, buf) > 0)
-         atr_m1 = buf[0];
-     }
-
-   double base_dist = (atr_m1 > 0.0) ? (atr_m1 * 1.4) : InpSAR_MinTrailUSD;
-   base_dist = MathMax(InpSAR_MinTrailUSD, MathMin(InpSAR_MaxTrailUSD, base_dist));
-   double floor_dist = MathMax(spread * InpSAR_SpreadMult, stops_dist + 0.15);
-   double eff = MathMax(base_dist, floor_dist);
-   g_last_sar_dist = eff;
-   return eff;
-  }
-
-//+------------------------------------------------------------------+
-//| Anti-Chop M1 Expansion Direction (ADX + ATR + EMA 5/13/26)       |
-//+------------------------------------------------------------------+
-bool GetInitialSarDirection(ENUM_ORDER_TYPE &out_type)
-  {
-   double atr_val = InpMinAtrM1_USD;
-   double atr_buf[];
-   if(g_atr_m1_handle != INVALID_HANDLE && CopyBuffer(g_atr_m1_handle, 0, 1, 1, atr_buf) > 0)
-     {
-      atr_val = atr_buf[0];
-      if(atr_val < InpMinAtrM1_USD)
-         return false;
-     }
-
-   double pdi_val = 0.0, mdi_val = 0.0;
-   if(InpMinAdxM1 > 0.0 && g_adx_m1_handle != INVALID_HANDLE)
-     {
-      double adx_buf[], pdi_buf[], mdi_buf[];
-      if(CopyBuffer(g_adx_m1_handle, 0, 0, 1, adx_buf) <= 0 ||
-         CopyBuffer(g_adx_m1_handle, 1, 0, 1, pdi_buf) <= 0 ||
-         CopyBuffer(g_adx_m1_handle, 2, 0, 1, mdi_buf) <= 0)
-         return false;
-      pdi_val = pdi_buf[0];
-      mdi_val = mdi_buf[0];
-      // Require ADX trend strength >= 20.0 (avoid dead flat sideways chop)
-      if(adx_buf[0] < MathMin(InpMinAdxM1, 20.0))
-         return false;
-     }
-
-   double ema_fast[], ema_slow[];
-   if(g_ema_fast_handle != INVALID_HANDLE && g_ema_slow_handle != INVALID_HANDLE)
-     {
-      if(CopyBuffer(g_ema_fast_handle, 0, 0, 1, ema_fast) > 0 &&
-         CopyBuffer(g_ema_slow_handle, 0, 0, 1, ema_slow) > 0)
-        {
-         double c0 = iClose(_Symbol, PERIOD_M1, 0);
-         double o0 = iOpen(_Symbol, PERIOD_M1, 0);
-         double max_stretch = MathMax(atr_val * 2.2, 2.50);
-
-         if(ema_fast[0] > ema_slow[0] && c0 > o0 && c0 > ema_fast[0] &&
-            (c0 - ema_slow[0]) <= max_stretch && (InpMinAdxM1 <= 0.0 || pdi_val > mdi_val))
-           {
-            out_type = ORDER_TYPE_BUY;
-            return true;
-           }
-         if(ema_fast[0] < ema_slow[0] && c0 < o0 && c0 < ema_fast[0] &&
-            (ema_slow[0] - c0) <= max_stretch && (InpMinAdxM1 <= 0.0 || mdi_val > pdi_val))
-           {
-            out_type = ORDER_TYPE_SELL;
-            return true;
-           }
-         return false;
-        }
-     }
-   return false;
-  }
-
-//+------------------------------------------------------------------+
-//| Delete all EA pending orders except an optional ticket           |
-//+------------------------------------------------------------------+
-void DeleteStrayPendingExcept(const ulong keep_ticket)
-  {
-   for(int i = OrdersTotal() - 1; i >= 0; i--)
-     {
-      if(!g_ord.SelectByIndex(i) || g_ord.Symbol() != _Symbol || g_ord.Magic() != InpMagicNumber)
-         continue;
-      if(!IsPendingOrderType(g_ord.OrderType()))
-         continue;
-      if(g_ord.Ticket() != keep_ticket)
-         g_trade.OrderDelete(g_ord.Ticket());
-     }
-  }
-
-//+------------------------------------------------------------------+
-//| Tight Real MT5 SL + Fast BE Lock + Tick Trailing (Never 0 SL)    |
-//+------------------------------------------------------------------+
-void TightTrailOpenPositions(const double trail_dist)
-  {
-   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   if(ask <= 0.0 || bid <= 0.0)
-      return;
-   double stops_dist = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
-   double min_gap    = MathMax(stops_dist + 0.03, 0.05);
-
-   for(int i = PositionsTotal() - 1; i >= 0; i--)
-     {
-      if(!g_pos.SelectByIndex(i) || g_pos.Symbol() != _Symbol || g_pos.Magic() != InpMagicNumber)
-         continue;
-      if(IsHeldPosition(g_pos.Ticket(), g_pos.Comment()))
-         continue;
-
-      ulong  ticket = g_pos.Ticket();
-      double open_p = g_pos.PriceOpen();
-      double cur_sl = g_pos.StopLoss();
-      double cur_tp = g_pos.TakeProfit();
-
-      if(g_pos.PositionType() == POSITION_TYPE_BUY)
-        {
-         double desired_sl = NormPrice(bid - trail_dist);
-         if((bid - open_p) >= InpTightBE_TriggerUSD)
-            desired_sl = MathMax(desired_sl, NormPrice(open_p + InpTightBE_LockUSD));
-
-         if(desired_sl < bid - min_gap)
-           {
-            if(cur_sl == 0.0 || desired_sl >= cur_sl + InpSAR_TrailStepUSD)
-               g_trade.PositionModify(ticket, desired_sl, cur_tp);
-           }
-        }
-      else if(g_pos.PositionType() == POSITION_TYPE_SELL)
-        {
-         double desired_sl = NormPrice(ask + trail_dist);
-         if((open_p - ask) >= InpTightBE_TriggerUSD)
-            desired_sl = MathMin(desired_sl, NormPrice(open_p - InpTightBE_LockUSD));
-
-         if(desired_sl > ask + min_gap)
-           {
-            if(cur_sl == 0.0 || desired_sl <= cur_sl - InpSAR_TrailStepUSD)
-               g_trade.PositionModify(ticket, desired_sl, cur_tp);
-           }
-        }
-     }
-  }
-
-//+------------------------------------------------------------------+
-//| M1 Momentum + Tight Trailing Engine (Safe Real SL + Optional SAR)|
-//+------------------------------------------------------------------+
-void ManageSarEngine()
-  {
-   if(!InpUseSarEngine)
-      return;
-
-   double trail_dist = GetSmartSarDistanceUSD();
-   // Always enforce & ratchet real SL on open positions even during Pause/Halt/Blackout
-   TightTrailOpenPositions(trail_dist);
-
-   long now_utc = (long)TimeGMT();
-   bool trading_blocked = g_paused_by_user || g_daily_halt || (g_blackout_until > now_utc) ||
-                          !TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED);
-
-   int open_pos = 0, pending_ord = 0, held_pos = 0;
-   CountSarOrders(open_pos, pending_ord, held_pos);
-
-   if(trading_blocked)
-     {
-      if(pending_ord > 0)
-         CancelAllPendingOrders("Paused/Blackout Guard (Real SL preserved)");
-      return;
-     }
-
-   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   if(ask <= 0.0 || bid <= 0.0)
-      return;
-   double spread = ask - bid;
-   double stops_dist = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
-
-   // State 2: Hedge flip cleanup when 2+ unheld positions exist -> keep newest, close older
-   if(open_pos > 1)
-     {
-      ulong newest_ticket = 0;
-      ulong newest_time   = 0;
-      for(int i = PositionsTotal() - 1; i >= 0; i--)
-        {
-         if(!g_pos.SelectByIndex(i) || g_pos.Symbol() != _Symbol || g_pos.Magic() != InpMagicNumber)
-            continue;
-         if(IsHeldPosition(g_pos.Ticket(), g_pos.Comment()))
-            continue;
-         ulong t_msc = g_pos.TimeMsc();
-         if(t_msc > newest_time || (t_msc == newest_time && g_pos.Ticket() > newest_ticket))
-           {
-            newest_time   = t_msc;
-            newest_ticket = g_pos.Ticket();
-           }
-        }
-
-      for(int i = PositionsTotal() - 1; i >= 0; i--)
-        {
-         if(!g_pos.SelectByIndex(i) || g_pos.Symbol() != _Symbol || g_pos.Magic() != InpMagicNumber)
-            continue;
-         if(IsHeldPosition(g_pos.Ticket(), g_pos.Comment()))
-            continue;
-         if(g_pos.Ticket() != newest_ticket)
-           {
-            if(!g_trade.PositionClose(g_pos.Ticket()))
-               PrintFormat("[EA-LearningX] Flip close failed #%I64u: %s", g_pos.Ticket(), g_trade.ResultRetcodeDescription());
-            else
-               PrintFormat("[EA-LearningX] Flip closed old #%I64u, active #%I64u", g_pos.Ticket(), newest_ticket);
-           }
-        }
-
-      if(pending_ord > 0)
-         DeleteStrayPendingExcept(0);
-      g_last_sar_action = TimeCurrent();
-      return;
-     }
-
-   // State 3 & 4: 1 active unheld position
-   if(open_pos == 1)
-     {
-      g_last_sar_action = TimeCurrent();
-
-      if(!InpAllowInstantFlip)
-        {
-         // Trend-only tight trailing mode: no blind instant flip order needed; TightTrailOpenPositions manages SL.
-         if(pending_ord > 0)
-            DeleteStrayPendingExcept(0);
-         return;
-        }
-
-      ulong  pos_ticket = 0;
-      ENUM_POSITION_TYPE pos_type = POSITION_TYPE_BUY;
-      double pos_vol = 0.0;
-      for(int i = PositionsTotal() - 1; i >= 0; i--)
-        {
-         if(g_pos.SelectByIndex(i) && g_pos.Symbol() == _Symbol && g_pos.Magic() == InpMagicNumber)
-           {
-            if(IsHeldPosition(g_pos.Ticket(), g_pos.Comment()))
-               continue;
-            pos_ticket = g_pos.Ticket();
-            pos_type   = g_pos.PositionType();
-            pos_vol    = g_pos.Volume();
-            break;
-           }
-        }
-      if(pos_ticket == 0)
-         return;
-
-      ENUM_ORDER_TYPE desired_stop_type = (pos_type == POSITION_TYPE_BUY) ? ORDER_TYPE_SELL_STOP : ORDER_TYPE_BUY_STOP;
-
-      ulong  sar_ord_ticket = 0;
-      double sar_ord_price  = 0.0;
-      for(int i = OrdersTotal() - 1; i >= 0; i--)
-        {
-         if(!g_ord.SelectByIndex(i) || g_ord.Symbol() != _Symbol || g_ord.Magic() != InpMagicNumber)
-            continue;
-         if(g_ord.OrderType() == desired_stop_type && sar_ord_ticket == 0)
-           {
-            sar_ord_ticket = g_ord.Ticket();
-            sar_ord_price  = g_ord.PriceOpen();
-           }
-         else
-           {
-            g_trade.OrderDelete(g_ord.Ticket());
-           }
-        }
-
-      double target_stop = (pos_type == POSITION_TYPE_BUY)
-                           ? NormPrice(bid - trail_dist)
-                           : NormPrice(ask + trail_dist);
-      double min_gap = MathMax(stops_dist + 0.03, 0.05);
-      double opp_sl  = (desired_stop_type == ORDER_TYPE_SELL_STOP)
-                       ? NormPrice(target_stop + ((InpSAR_HardSL_USD > 0.0) ? InpSAR_HardSL_USD : trail_dist))
-                       : NormPrice(target_stop - ((InpSAR_HardSL_USD > 0.0) ? InpSAR_HardSL_USD : trail_dist));
-
-      if(sar_ord_ticket == 0)
-        {
-         if(desired_stop_type == ORDER_TYPE_SELL_STOP && target_stop < bid - min_gap)
-            g_trade.SellStop(pos_vol, target_stop, _Symbol, opp_sl, 0.0, ORDER_TIME_GTC, 0, "LX_SAR");
-         else if(desired_stop_type == ORDER_TYPE_BUY_STOP && target_stop > ask + min_gap)
-            g_trade.BuyStop(pos_vol, target_stop, _Symbol, opp_sl, 0.0, ORDER_TIME_GTC, 0, "LX_SAR");
-         return;
-        }
-
-      if(desired_stop_type == ORDER_TYPE_SELL_STOP)
-        {
-         if(target_stop >= sar_ord_price + InpSAR_TrailStepUSD && target_stop < bid - min_gap)
-            g_trade.OrderModify(sar_ord_ticket, target_stop, opp_sl, 0.0, ORDER_TIME_GTC, 0);
-        }
-      else
-        {
-         if(target_stop <= sar_ord_price - InpSAR_TrailStepUSD && target_stop > ask + min_gap)
-            g_trade.OrderModify(sar_ord_ticket, target_stop, opp_sl, 0.0, ORDER_TIME_GTC, 0);
-        }
-      return;
-     }
-
-   // State 1: Flat (0 unheld open) -> clean stale orders, enforce spread & cooldown, check M1 ADX/EMA trend
-   if(pending_ord > 0)
-     {
-      DeleteStrayPendingExcept(0);
-      return;
-     }
-
-   if(spread > InpMaxSpreadUSD)
-      return;
-   if(TimeCurrent() - g_last_sar_action < InpSAR_FlipCooldownSec)
-      return;
-
-   ENUM_ORDER_TYPE init_type = ORDER_TYPE_BUY;
-   if(!GetInitialSarDirection(init_type))
-      return;
-
-   double entry = (init_type == ORDER_TYPE_BUY) ? ask : bid;
-   // Real protective SL attached right on entry (offset slightly wider if instant-flip SAR stop also placed)
-   double sl_offset = InpAllowInstantFlip ? (trail_dist + 0.15) : trail_dist;
-   double real_sl   = NormPrice((init_type == ORDER_TYPE_BUY) ? (bid - sl_offset) : (ask + sl_offset));
-   double eff_risk_sl = NormPrice((init_type == ORDER_TYPE_BUY)
-                                  ? (entry - MathMax(trail_dist * 2.0, 2.0))
-                                  : (entry + MathMax(trail_dist * 2.0, 2.0)));
-   double lots = CalculateLotSize(entry, eff_risk_sl, init_type);
-   if(lots <= 0.0)
-     {
-      Print("[EA-LearningX] Momentum lot calculation returned 0.");
-      return;
-     }
-
-   bool ok = (init_type == ORDER_TYPE_BUY)
-             ? g_trade.Buy(lots, _Symbol, entry, real_sl, 0.0, "LX_MOM")
-             : g_trade.Sell(lots, _Symbol, entry, real_sl, 0.0, "LX_MOM");
-   if(ok)
-     {
-      g_last_sar_action = TimeCurrent();
-      PrintFormat("[EA-LearningX] Momentum %s @ %.2f lots=%.2f sl=%.2f (trail=$%.2f)",
-                  (init_type == ORDER_TYPE_BUY ? "BUY" : "SELL"), entry, lots, real_sl, trail_dist);
-     }
-   else
-     {
-      PrintFormat("[EA-LearningX] Momentum entry failed: %s", g_trade.ResultRetcodeDescription());
-     }
-  }
-
-//+------------------------------------------------------------------+
 //| Render concise chart status                                      |
 //+------------------------------------------------------------------+
 void UpdateChartComment()
   {
-   int sar_open = 0, sar_pending = 0, held_pos = 0;
-   CountSarOrders(sar_open, sar_pending, held_pos);
+   int active_open = 0, pending_ord = 0, held_pos = 0;
+   CountEaOrders(active_open, pending_ord, held_pos);
    double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
    double pnl = (g_daily_start_eq > 0.0) ? (eq - g_daily_start_eq) : 0.0;
    long now_utc = (long)TimeGMT();
    bool hmr = (g_blackout_until > now_utc);
 
-   string active_label = InpUseSarEngine ? "ACTIVE (M1 SAR)" : "ACTIVE (ML Variant E)";
    string status = g_daily_halt ? "HALTED (DAILY LOSS)"
                  : (g_paused_by_user ? "PAUSED"
-                 : (hmr ? "HMR/NEWS BLACKOUT" : active_label));
+                 : (hmr ? "HMR/NEWS BLACKOUT" : "ACTIVE (ML Variant E)"));
 
    string acct_ccy = AccountInfoString(ACCOUNT_CURRENCY);
    if(acct_ccy == "") acct_ccy = "USD";
@@ -1783,7 +1371,7 @@ void UpdateChartComment()
       "Note: %s",
       _Symbol, status, g_ai_bias, acct_ccy, eq, acct_ccy, pnl, acct_ccy,
       SymbolInfoDouble(_Symbol, SYMBOL_ASK) - SymbolInfoDouble(_Symbol, SYMBOL_BID),
-      sar_open, held_pos, sar_pending, g_ai_reason
+      active_open, held_pos, pending_ord, g_ai_reason
    ));
   }
 
@@ -1802,23 +1390,14 @@ int OnInit()
    g_trade.SetDeviationInPoints(30);
    ConfigureFillingMode();
 
-   if(InpUseSarEngine)
-     {
-      g_atr_m1_handle   = iATR(_Symbol, PERIOD_M1, 14);
-      g_adx_m1_handle   = iADX(_Symbol, PERIOD_M1, 14);
-      g_ema_fast_handle = iMA(_Symbol, PERIOD_M1, 5, 0, MODE_EMA, PRICE_CLOSE);
-      g_ema_slow_handle = iMA(_Symbol, PERIOD_M1, 13, 0, MODE_EMA, PRICE_CLOSE);
-      g_ema_mid_handle  = iMA(_Symbol, PERIOD_M1, 26, 0, MODE_EMA, PRICE_CLOSE);
-     }
-
+   LoadDailyRiskState();
    UpdateDailyRiskState();
    ExportMarketContext(true);
    ExportEaState();
    UpdateChartComment();
 
    EventSetTimer(MathMax(1, InpTimerSeconds));
-   PrintFormat("[EA-LearningX] Initialized on %s (Magic=%I64d, TightMom=%s, InstantFlip=%s)",
-               _Symbol, InpMagicNumber, InpUseSarEngine ? "ON" : "OFF", InpAllowInstantFlip ? "ON" : "OFF");
+   PrintFormat("[EA-LearningX] Initialized on %s (Magic=%I64d, Variant E + B2)", _Symbol, InpMagicNumber);
    return(INIT_SUCCEEDED);
   }
 
@@ -1828,26 +1407,18 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
-   if(g_atr_m1_handle != INVALID_HANDLE)   IndicatorRelease(g_atr_m1_handle);
-   if(g_adx_m1_handle != INVALID_HANDLE)   IndicatorRelease(g_adx_m1_handle);
-   if(g_ema_fast_handle != INVALID_HANDLE) IndicatorRelease(g_ema_fast_handle);
-   if(g_ema_slow_handle != INVALID_HANDLE) IndicatorRelease(g_ema_slow_handle);
-   if(g_ema_mid_handle != INVALID_HANDLE)  IndicatorRelease(g_ema_mid_handle);
    Comment("");
   }
 
 //+------------------------------------------------------------------+
-//| Tick handler: fast SAR trailing + immediate Telegram reaction    |
+//| Tick handler: Variant E + immediate Telegram reaction            |
 //+------------------------------------------------------------------+
 void OnTick()
   {
    UpdateDailyRiskState();
    ProcessCommands();
    ProcessAiSignal();
-   if(InpUseSarEngine)
-      ManageSarEngine();
-   else
-      ManageOpenPositions();
+   ManageOpenPositions();
    ExportMarketContext(false);
   }
 
@@ -1859,10 +1430,7 @@ void OnTimer()
    UpdateDailyRiskState();
    ProcessCommands();
    ProcessAiSignal();
-   if(InpUseSarEngine)
-      ManageSarEngine();
-   else
-      ManageOpenPositions();
+   ManageOpenPositions();
    ExportMarketContext(false);
    ExportEaState();
    UpdateChartComment();

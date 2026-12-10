@@ -24,6 +24,11 @@ class JournalStats:
     win_rate_pct: float
     net_realized_pnl: float
     profit_factor: float = 0.0
+    buy_wins: int = 0
+    buy_losses: int = 0
+    sell_wins: int = 0
+    sell_losses: int = 0
+    avg_slippage_usd: float = 0.0
 
 
 class TradeJournal:
@@ -69,10 +74,20 @@ class TradeJournal:
                     be_applied INTEGER NOT NULL DEFAULT 0,
                     last_profit REAL NOT NULL DEFAULT 0.0,
                     closed_at INTEGER,
-                    status TEXT NOT NULL DEFAULT 'OPEN'
+                    status TEXT NOT NULL DEFAULT 'OPEN',
+                    signal_id TEXT NOT NULL DEFAULT '',
+                    expected_price REAL NOT NULL DEFAULT 0.0
                 );
                 """
             )
+            for col_ddl in (
+                "ALTER TABLE trades ADD COLUMN signal_id TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE trades ADD COLUMN expected_price REAL NOT NULL DEFAULT 0.0",
+            ):
+                try:
+                    conn.execute(col_ddl)
+                except sqlite3.OperationalError:
+                    pass
 
     def record_analysis(self, report: AnalysisReport) -> None:
         """Log every analysis cycle and its confluence outcome."""
@@ -139,20 +154,34 @@ class TradeJournal:
             )
 
     def upsert_open_position(self, symbol: str, pos: EaPosition) -> None:
-        """Record or update an active MT5 position."""
+        """Record or update an active MT5 position, attributing signal_id & expected price if available."""
         now = int(time.time())
+        signal_id = ""
+        expected_price = 0.0
         with self._connect() as conn:
+            if pos.comment.startswith("LX_") and len(pos.comment) > 3:
+                sig_suffix = pos.comment[3:]
+                row = conn.execute(
+                    "SELECT signal_id, limit_price FROM signals WHERE signal_id LIKE ? ORDER BY created_at DESC LIMIT 1",
+                    (f"%{sig_suffix}",),
+                ).fetchone()
+                if row is not None:
+                    signal_id = str(row[0] or "")
+                    expected_price = float(row[1] or 0.0)
+
             conn.execute(
                 """
                 INSERT INTO trades (
-                    ticket, symbol, side, volume, open_price, sl, tp, opened_at, be_applied, last_profit, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')
+                    ticket, symbol, side, volume, open_price, sl, tp, opened_at, be_applied, last_profit, status, signal_id, expected_price
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)
                 ON CONFLICT(ticket) DO UPDATE SET
                     sl = excluded.sl,
                     tp = excluded.tp,
                     be_applied = MAX(trades.be_applied, excluded.be_applied),
                     last_profit = excluded.last_profit,
-                    status = 'OPEN'
+                    status = 'OPEN',
+                    signal_id = CASE WHEN trades.signal_id = '' THEN excluded.signal_id ELSE trades.signal_id END,
+                    expected_price = CASE WHEN trades.expected_price = 0.0 THEN excluded.expected_price ELSE trades.expected_price END
                 """,
                 (
                     pos.ticket,
@@ -165,6 +194,8 @@ class TradeJournal:
                     now,
                     1 if pos.be_applied else 0,
                     pos.profit,
+                    signal_id,
+                    expected_price,
                 ),
             )
 
@@ -259,6 +290,21 @@ class TradeJournal:
             gross_loss = conn.execute(
                 "SELECT COALESCE(ABS(SUM(last_profit)), 0.0) FROM trades WHERE status = 'CLOSED' AND last_profit <= 0"
             ).fetchone()[0]
+            buy_wins = conn.execute(
+                "SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'BUY' AND last_profit > 0"
+            ).fetchone()[0]
+            buy_losses = conn.execute(
+                "SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'BUY' AND last_profit <= 0"
+            ).fetchone()[0]
+            sell_wins = conn.execute(
+                "SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'SELL' AND last_profit > 0"
+            ).fetchone()[0]
+            sell_losses = conn.execute(
+                "SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'SELL' AND last_profit <= 0"
+            ).fetchone()[0]
+            avg_slip = conn.execute(
+                "SELECT COALESCE(AVG(ABS(open_price - expected_price)), 0.0) FROM trades WHERE expected_price > 0.0 AND open_price > 0.0"
+            ).fetchone()[0]
 
         win_rate = (wins / closed * 100.0) if closed > 0 else 0.0
         pf = (float(gross_win) / float(gross_loss)) if gross_loss > 0 else (99.0 if gross_win > 0 else 0.0)
@@ -273,6 +319,11 @@ class TradeJournal:
             win_rate_pct=round(win_rate, 1),
             net_realized_pnl=round(float(net_pnl), 2),
             profit_factor=round(pf, 2),
+            buy_wins=buy_wins,
+            buy_losses=buy_losses,
+            sell_wins=sell_wins,
+            sell_losses=sell_losses,
+            avg_slippage_usd=round(float(avg_slip), 2),
         )
 
     def format_learning_context(self, limit_trades: int = 8, limit_signals: int = 5) -> str:

@@ -18,6 +18,7 @@ RemoteAction = Literal[
     "MOVE_BE_NOW",
     "PAUSE",
     "RESUME",
+    "UNLOCK_HALT",
     "HOLD_TICKET",
     "UNHOLD_TICKET",
 ]
@@ -152,6 +153,7 @@ class EaPosition(BaseModel):
     profit: float
     be_applied: bool
     held: bool = False
+    comment: str = ""
 
 
 class EaPendingOrder(BaseModel):

@@ -71,3 +71,44 @@ def test_format_upcoming_calendar() -> None:
     text = format_upcoming_calendar(events, now)
     assert "CPI y/y" in text
     assert "forecast=2.6%" in text
+
+
+def test_calendar_disk_cache_survives_network_failure_and_tracks_staleness(tmp_path: Path) -> None:
+    import asyncio
+    import json
+    import time
+    from unittest.mock import AsyncMock, patch
+    from python.src.data_feeds import MarketDataFeeds
+
+    cache_file = tmp_path / "calendar_cache.json"
+    feeds = MarketDataFeeds(cache_path=cache_file)
+    assert feeds.is_calendar_stale() is True
+
+    # Write a fresh cached event on disk and verify a new MarketDataFeeds instance loads it
+    future_iso = datetime(2026, 12, 11, 13, 30, tzinfo=timezone.utc).isoformat()
+    cache_file.write_text(
+        json.dumps(
+            {
+                "fetched_at_unix": time.time(),
+                "events": [
+                    {
+                        "title": "US CPI",
+                        "country": "USD",
+                        "impact": "High",
+                        "event_time_utc": future_iso,
+                        "forecast": "2.7%",
+                        "previous": "2.6%",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    reloaded = MarketDataFeeds(cache_path=cache_file)
+    assert reloaded.is_calendar_stale() is False
+    # Simulate network failure -> falls back to disk-cached events instead of empty []
+    with patch("python.src.data_feeds.httpx.AsyncClient.get", new=AsyncMock(side_effect=RuntimeError("offline"))):
+        events = asyncio.run(reloaded.fetch_economic_calendar(force=True))
+    assert len(events) == 1
+    assert events[0].title == "US CPI"

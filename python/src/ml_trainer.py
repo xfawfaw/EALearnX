@@ -858,6 +858,7 @@ def _fit_calibrated_xgb(
     X_val: np.ndarray,
     y_val: np.ndarray,
     random_state: int = 42,
+    target_prior: float | None = None,
 ) -> Any:
     """Train regularized XGBClassifier with sigmoid probability calibration and collapse guard."""
     unique_train = np.unique(y_train)
@@ -893,7 +894,13 @@ def _fit_calibrated_xgb(
                 FrozenEstimator(xgb),
                 method=method,
             )
-            calibrated.fit(X_val, y_val)
+            if target_prior is not None:
+                p_va = float(np.clip(np.mean(y_val), 0.05, 0.95))
+                p_tgt = float(np.clip(target_prior, 0.10, 0.90))
+                w_va = np.where(y_val == 1, p_tgt / p_va, (1.0 - p_tgt) / (1.0 - p_va))
+                calibrated.fit(X_val, y_val, sample_weight=w_va)
+            else:
+                calibrated.fit(X_val, y_val)
             cal_std = float(np.std(calibrated.predict_proba(X_val)[:, 1]))
             if cal_std < 0.02 and raw_std >= 0.04:
                 logger.warning(
@@ -1031,13 +1038,15 @@ def train_and_validate_mode(
     X_full = np.column_stack([X_features, regime_probs])
     full_feature_cols = list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"]
 
-    # 4. Train calibrated XGBoost models for Long and Short
+    # 4. Train calibrated XGBoost models with symmetric train-slice prior (prevents LONG/SHORT skew)
+    sym_prior = 0.5 * (float(np.mean(y_l[train_slice])) + float(np.mean(y_s[train_slice])))
     model_long = _fit_calibrated_xgb(
         X_full[train_slice],
         y_l[train_slice],
         X_full[val_slice],
         y_l[val_slice],
         random_state=42,
+        target_prior=sym_prior,
     )
     model_short = _fit_calibrated_xgb(
         X_full[train_slice],
@@ -1045,6 +1054,7 @@ def train_and_validate_mode(
         X_full[val_slice],
         y_s[val_slice],
         random_state=42,
+        target_prior=sym_prior,
     )
 
     # Construct live execution eligibility mask (KillZone, max SL volatility cap, and M5 HTF alignment)

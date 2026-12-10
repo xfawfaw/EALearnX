@@ -454,3 +454,21 @@ def test_pre_be_adverse_timestop_cuts_underwater_only():
     assert pnl_keep > 0.0
 
 
+def test_fit_calibrated_xgb_target_prior_rebalances_skewed_validation() -> None:
+    from python.src.ml_trainer import _fit_calibrated_xgb
+
+    rng = np.random.default_rng(7)
+    X_tr = rng.normal(size=(500, 6))
+    y_tr = (X_tr[:, 0] + 0.3 * rng.normal(size=500) > 0.2).astype(int)
+    X_va = rng.normal(size=(200, 6))
+    # Strongly skewed validation window (only ~15% positives)
+    y_va = (X_va[:, 0] > 1.05).astype(int)
+
+    m_skew = _fit_calibrated_xgb(X_tr, y_tr, X_va, y_va, random_state=42, target_prior=None)
+    m_bal = _fit_calibrated_xgb(X_tr, y_tr, X_va, y_va, random_state=42, target_prior=0.45)
+
+    p_skew = float(np.mean(m_skew.predict_proba(X_va)[:, 1]))
+    p_bal = float(np.mean(m_bal.predict_proba(X_va)[:, 1]))
+    assert p_bal > p_skew + 0.10
+
+

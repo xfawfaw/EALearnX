@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import html
 import io
+import json
 import logging
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -59,6 +61,9 @@ class BotRuntimeState:
     last_report: AnalysisReport | None = None
     last_ml_prediction: MlPrediction | None = None
     account_currency: str = "USD"
+    mt5_stale_alerted: bool = False
+    last_calendar_warn_unix: int = 0
+    startup_notified: bool = False
 
 
 class TelegramController:
@@ -88,6 +93,45 @@ class TelegramController:
             mode=initial_mode,
             strategy_mode=settings.default_strategy_mode,
         )
+        self._load_runtime_state()
+
+    def _load_runtime_state(self) -> None:
+        path = getattr(self.settings, "runtime_state_path", None)
+        if path is None or not path.exists():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            strat = raw.get("strategy_mode")
+            if strat in {"M15_PRECISION", "M5_INTRADAY"}:
+                self.runtime.strategy_mode = strat
+            if "require_killzone" in raw:
+                self.settings.require_killzone = bool(raw["require_killzone"])
+            if "trade_alerts_enabled" in raw:
+                self.runtime.trade_alerts_enabled = bool(raw["trade_alerts_enabled"])
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Ignoring corrupt runtime_state.json: %s", exc)
+
+    def _save_runtime_state(self) -> None:
+        path = getattr(self.settings, "runtime_state_path", None)
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(f".tmp.{os.getpid()}")
+            tmp.write_text(
+                json.dumps(
+                    {
+                        "strategy_mode": self.runtime.strategy_mode,
+                        "require_killzone": self.settings.require_killzone,
+                        "trade_alerts_enabled": self.runtime.trade_alerts_enabled,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            os.replace(tmp, path)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Failed saving runtime_state.json: %s", exc)
 
     def _is_authorized(self, update: Update) -> bool:
         user = update.effective_user
@@ -606,20 +650,26 @@ class TelegramController:
         pnl_dir = "▲" if st.net_realized_pnl >= 0 else "▼"
         pf_txt = "∞" if st.profit_factor >= 99.0 else f"{st.profit_factor:.2f}"
         open_now = max(0, st.trades_opened - st.trades_closed)
+        slip_txt = f" · slip <code>${st.avg_slippage_usd:.2f}</code>" if st.avg_slippage_usd > 0 else ""
         return (
             "<code>┌──────────────────────────┐</code>\n"
             "<code>│</code>  <b>PERFORMANCE JOURNAL</b>     <code>│</code>\n"
             "<code>└──────────────────────────┘</code>\n"
             f"<b>WIN RATE</b>  <code>{wr_bar}</code> <b>{st.win_rate_pct:.1f}%</b>\n"
             f"<b>RECORD</b>    <code>{st.wins}W / {st.losses}L</code>  │  <b>PF</b> <code>{pf_txt}</code>\n"
+            f"<b>SIDES</b>     <code>{st.buy_wins}W/{st.buy_losses}L</code> BUY · <code>{st.sell_wins}W/{st.sell_losses}L</code> SELL\n"
             f"<b>REALIZED</b>  {pnl_dir} <b><code>{self._format_money(st.net_realized_pnl, ccy, signed=True)}</code></b>\n"
             "──────────────────\n"
-            f"<b>TRADES</b>    <code>{st.trades_closed}</code> closed · <code>{open_now}</code> open · <code>{st.be_triggered_count}</code> BE\n"
+            f"<b>TRADES</b>    <code>{st.trades_closed}</code> closed · <code>{open_now}</code> open · <code>{st.be_triggered_count}</code> BE{slip_txt}\n"
             f"<b>SIGNALS</b>   <code>{st.total_analyses}</code> logged · <code>{st.actionable_signals}</code> setups"
         )
 
     def _status_keyboard(self, state: EaState | None = None) -> InlineKeyboardMarkup:
         rows: list[list[InlineKeyboardButton]] = []
+        if state is not None and state.daily_halt:
+            rows.append([
+                InlineKeyboardButton("⚠ Unlock Daily Halt", callback_data="menu:unlock_halt"),
+            ])
         if state is not None and state.positions:
             for p in state.positions[:4]:
                 if p.held:
@@ -769,8 +819,20 @@ class TelegramController:
             )
             return
         self.settings.require_killzone = args[0].lower() == "on"
+        self._save_runtime_state()
         await update.message.reply_text(
             f"Kill-Zone filter set to: {'ON (London/NY only)' if self.settings.require_killzone else 'OFF (24/5 allowed)'}"
+        )
+
+    async def cmd_unlock_halt(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_authorized(update):
+            await self._reject_unauthorized(update)
+            return
+        cmd = self.bridge.send_command("UNLOCK_HALT")
+        assert update.message is not None
+        await update.message.reply_text(
+            f"⚠ Sent <b>UNLOCK_HALT</b> to MT5 EA (<code>{cmd.command_id}</code>).",
+            parse_mode=ParseMode.HTML,
         )
 
     async def cmd_mode(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -994,6 +1056,7 @@ class TelegramController:
             new_strat: StrategyMode = raw_strat  # type: ignore[assignment]
             already_selected = self.runtime.strategy_mode == new_strat
             self.runtime.strategy_mode = new_strat
+            self._save_runtime_state()
             downgraded = False
             if (
                 self.runtime.mode == "auto"
@@ -1018,6 +1081,7 @@ class TelegramController:
 
         if data == "menu:toggle_kz":
             self.settings.require_killzone = not self.settings.require_killzone
+            self._save_runtime_state()
             hours = "KillZone Only" if self.settings.require_killzone else "Flexible (24/5)"
             await self._safe_answer(query, f"Hours: {hours}")
             await self._edit_menu_safely(query, unchanged_notice=f"▪ Hours: <b>{hours}</b>")
@@ -1025,6 +1089,7 @@ class TelegramController:
 
         if data == "menu:toggle_alerts":
             self.runtime.trade_alerts_enabled = not self.runtime.trade_alerts_enabled
+            self._save_runtime_state()
             state_lbl = "ON" if self.runtime.trade_alerts_enabled else "OFF"
             await self._safe_answer(query, f"Trade alerts: {state_lbl}")
             await self._edit_menu_safely(query, unchanged_notice=f"▪ Trade alerts: <b>{state_lbl}</b>")
@@ -1051,6 +1116,13 @@ class TelegramController:
                     query,
                     self._format_menu_text(),
                     reply_markup=self._build_menu_keyboard(),
+                )
+                return
+            if action == "unlock_halt":
+                cmd = self.bridge.send_command("UNLOCK_HALT")
+                await query.message.reply_text(
+                    f"⚠ Sent <b>UNLOCK_HALT</b> to MT5 EA (<code>{cmd.command_id}</code>).",
+                    parse_mode=ParseMode.HTML,
                 )
                 return
             if action == "status":
@@ -1325,7 +1397,7 @@ class TelegramController:
         """Daily walk-forward retrain across both strategy modes at rollover hour."""
         if self.ml_runner is None:
             return
-        for strat in ("M15_PRECISION", "M5_INTRADAY"):
+        for strat in self.settings.nightly_retrain_modes_list():
             try:
                 bundle = await self.ml_runner.retrain_mode(strat)  # type: ignore[arg-type]
                 m = bundle.metrics
@@ -1365,7 +1437,58 @@ class TelegramController:
             self.runtime.known_be_tickets = be_set
             self.runtime.known_pending_tickets = set(ord_map.keys())
             self.runtime.state_initialized = True
+            if not self.runtime.startup_notified:
+                self.runtime.startup_notified = True
+                if self.runtime.trade_alerts_enabled and self.settings.telegram_allowed_user_ids:
+                    ccy = self._resolve_account_currency(state)
+                    kz_txt = "ON" if self.settings.require_killzone else "24/5"
+                    try:
+                        await self._broadcast(
+                            context,
+                            f"<b>■ EA-LearningX Started</b>  <code>{self.runtime.strategy_mode}</code> · Mode <code>{self.runtime.mode.upper()}</code> · KZ <code>{kz_txt}</code>\n"
+                            f"<b>EQ</b> <code>{self._format_money(state.equity, ccy)}</code>",
+                            reply_markup=self._build_menu_keyboard(),
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Startup banner skipped: %s", exc)
             return
+
+        now_unix = int(time.time())
+        hb_age = now_unix - state.updated_at_unix
+        if hb_age > 120 and not self.runtime.mt5_stale_alerted:
+            self.runtime.mt5_stale_alerted = True
+            if self.runtime.trade_alerts_enabled and self.settings.telegram_allowed_user_ids:
+                try:
+                    await self._broadcast(
+                        context,
+                        f"⚠️ <b>MT5 EA Heartbeat Stale</b> (<code>{hb_age}s</code> since last update) — check MT5 terminal / Algo Trading.",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Heartbeat alert skipped: %s", exc)
+        elif hb_age <= 60 and self.runtime.mt5_stale_alerted:
+            self.runtime.mt5_stale_alerted = False
+            if self.runtime.trade_alerts_enabled and self.settings.telegram_allowed_user_ids:
+                try:
+                    await self._broadcast(context, "✅ <b>MT5 EA Heartbeat Restored.</b>")
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Heartbeat restore alert skipped: %s", exc)
+
+        if (
+            self.ml_runner is not None
+            and hasattr(self.ml_runner, "feeds")
+            and hasattr(self.ml_runner.feeds, "is_calendar_stale")
+            and self.ml_runner.feeds.is_calendar_stale()
+            and (now_unix - self.runtime.last_calendar_warn_unix) >= 21600
+        ):
+            self.runtime.last_calendar_warn_unix = now_unix
+            if self.runtime.trade_alerts_enabled and self.settings.telegram_allowed_user_ids:
+                try:
+                    await self._broadcast(
+                        context,
+                        "⚠️ <b>HMR Economic Calendar Cache Stale (&gt;24h)</b> — verify high-impact USD news manually.",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Calendar stale alert skipped: %s", exc)
 
         for ticket in sorted(set(pos_map.keys()) - self.runtime.known_position_tickets):
             p = pos_map[ticket]
@@ -1440,6 +1563,7 @@ class TelegramController:
         app.add_handler(CommandHandler("mode", self.cmd_mode))
         app.add_handler(CommandHandler("session", self.cmd_session))
         app.add_handler(CommandHandler("be", self.cmd_be))
+        app.add_handler(CommandHandler("unlock_halt", self.cmd_unlock_halt))
         app.add_handler(CommandHandler("cancel_pending", self.cmd_cancel_pending))
         app.add_handler(CommandHandler("close_all", self.cmd_close_all))
         app.add_handler(CallbackQueryHandler(self.handle_callback))

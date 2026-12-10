@@ -70,7 +70,10 @@ def main() -> None:
         settings.min_rr_ratio,
     )
 
-    feeds = MarketDataFeeds(finnhub_api_key=settings.finnhub_api_key)
+    feeds = MarketDataFeeds(
+        finnhub_api_key=settings.finnhub_api_key,
+        cache_path=settings.calendar_cache_path,
+    )
     mt5_feed = Mt5Feed(symbol=settings.mt5_symbol)
     try:
         deals, active_tickets = mt5_feed.fetch_closed_deals()

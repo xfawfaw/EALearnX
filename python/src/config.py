@@ -58,8 +58,9 @@ class Settings(BaseSettings):
     allow_counter_h4: bool = False
 
     # ML & HMM / XGBoost Engine
-    default_strategy_mode: StrategyMode = "M15_PRECISION"
+    default_strategy_mode: StrategyMode = "M5_INTRADAY"
     ml_models_dir: Path = Field(default=PROJECT_ROOT / "data" / "models")
+    ml_nightly_retrain_modes: str = "M5_INTRADAY"
     ml_spread_cost_usd: float = Field(default=0.30, ge=0.0)
     ml_min_profit_factor: float = Field(default=1.05, ge=1.0)
     ml_min_oos_trades: int = Field(default=12, ge=1)
@@ -82,8 +83,10 @@ class Settings(BaseSettings):
     hmr_pre_news_minutes: int = Field(default=15, ge=0, le=120)
     hmr_post_news_minutes: int = Field(default=10, ge=0, le=120)
 
-    # Journal DB
+    # Journal DB & Persistent Runtime Caches
     journal_db_path: Path = Field(default=PROJECT_ROOT / "data" / "journal.db")
+    runtime_state_path: Path = Field(default=PROJECT_ROOT / "data" / "runtime_state.json")
+    calendar_cache_path: Path = Field(default=PROJECT_ROOT / "data" / "calendar_cache.json")
 
     # Optional external API
     finnhub_api_key: str = ""
@@ -125,6 +128,15 @@ class Settings(BaseSettings):
         if value is None or str(value).strip() == "":
             return PROJECT_ROOT / "data" / "models"
         return Path(str(value).strip())
+
+    def nightly_retrain_modes_list(self) -> list[StrategyMode]:
+        valid = {"M15_PRECISION", "M5_INTRADAY"}
+        modes = [
+            m.strip().upper()
+            for m in self.ml_nightly_retrain_modes.split(",")
+            if m.strip().upper() in valid
+        ]
+        return modes or ["M5_INTRADAY"]  # type: ignore[return-value]
 
     @property
     def bridge_dir(self) -> Path:

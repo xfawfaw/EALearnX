@@ -66,7 +66,8 @@ def test_ml_models_and_settings_defaults(tmp_path):
     assert summary.verified_for_live is True
     assert summary.fail_reason == ""
     assert pred.order_intent == "MARKET_BUY"
-    assert s.default_strategy_mode == "M15_PRECISION"
+    assert s.default_strategy_mode == "M5_INTRADAY"
+    assert s.nightly_retrain_modes_list() == ["M5_INTRADAY"]
     assert s.mt5_symbol == "XAUUSDm"
     assert s.require_killzone is True
     assert s.ml_spread_cost_usd == 0.30

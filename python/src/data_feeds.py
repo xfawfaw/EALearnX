@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import feedparser
 import httpx
@@ -26,11 +29,52 @@ DEFAULT_RSS_FEEDS: list[tuple[str, str]] = [
 class MarketDataFeeds:
     """Fetches economic calendar events and gold/macro headlines with caching."""
 
-    def __init__(self, finnhub_api_key: str = "") -> None:
+    def __init__(self, finnhub_api_key: str = "", cache_path: Path | None = None) -> None:
         self.finnhub_api_key = finnhub_api_key
+        self.cache_path = cache_path
         self._calendar_cache: list[CalendarEvent] = []
         self._calendar_fetched_at: float = 0.0
+        self._calendar_fetched_unix: float = 0.0
         self._calendar_ttl_sec: float = 900.0  # 15 minutes
+        self._load_calendar_cache()
+
+    def _load_calendar_cache(self) -> None:
+        if self.cache_path is None or not self.cache_path.exists():
+            return
+        try:
+            raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            fetched_unix = float(raw.get("fetched_at_unix", 0.0))
+            events = [CalendarEvent.model_validate(item) for item in raw.get("events", [])]
+            if events:
+                self._calendar_cache = events
+                self._calendar_fetched_unix = fetched_unix
+                # Keep _calendar_fetched_at = 0.0 so live network refresh runs on startup when online
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Ignoring corrupt calendar cache %s: %s", self.cache_path, exc)
+
+    def _save_calendar_cache(self, events: list[CalendarEvent], fetched_unix: float) -> None:
+        if self.cache_path is None:
+            return
+        try:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.cache_path.with_suffix(f".tmp.{os.getpid()}")
+            payload = json.dumps(
+                {
+                    "fetched_at_unix": fetched_unix,
+                    "events": [e.model_dump(mode="json") for e in events],
+                },
+                ensure_ascii=False,
+            )
+            tmp_path.write_text(payload, encoding="utf-8")
+            os.replace(tmp_path, self.cache_path)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Failed saving calendar cache: %s", exc)
+
+    def is_calendar_stale(self, max_age_hours: float = 24.0) -> bool:
+        """Return True if no calendar snapshot has been fetched within max_age_hours."""
+        if self._calendar_fetched_unix <= 0.0:
+            return True
+        return (time.time() - self._calendar_fetched_unix) > max_age_hours * 3600.0
 
     async def fetch_economic_calendar(self, force: bool = False) -> list[CalendarEvent]:
         """Fetch this week's economic calendar (cached for 15 minutes)."""
@@ -78,6 +122,8 @@ class MarketDataFeeds:
             events.sort(key=lambda e: e.event_time_utc)
             self._calendar_cache = events
             self._calendar_fetched_at = now_ts
+            self._calendar_fetched_unix = time.time()
+            self._save_calendar_cache(events, self._calendar_fetched_unix)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed fetching ForexFactory calendar: %s", exc)
             return self._calendar_cache

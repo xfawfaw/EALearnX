@@ -314,7 +314,9 @@ def test_strategy_mode_switch_and_unverified_auto_block(tmp_path: Path) -> None:
         telegram_bot_token="123:test",
         telegram_allowed_user_ids=[5462088246],
         mt5_common_files_dir=tmp_path,
+        runtime_state_path=tmp_path / "runtime_state.json",
         default_execution_mode="confirm",
+        default_strategy_mode="M15_PRECISION",
     )
     bridge = Mt5Bridge(tmp_path)
     journal = TradeJournal(tmp_path / "journal.db")
@@ -560,6 +562,129 @@ def test_stats_reconcile_mt5_full_history_and_open_count_label(tmp_path: Path) -
     stats_html = ctrl._format_stats_html()
     assert "+489.20 USC" in stats_html
     assert "<code>1</code> closed · <code>0</code> open" in stats_html
+
+
+def test_runtime_state_persistence_unlock_halt_and_watchdog_alerts(tmp_path: Path) -> None:
+    import json
+    import time
+
+    rt_path = tmp_path / "runtime_state.json"
+    settings = Settings(
+        bridge_dir=tmp_path / "bridge",
+        journal_db_path=tmp_path / "journal.db",
+        runtime_state_path=rt_path,
+        telegram_bot_token="dummy",
+        telegram_allowed_user_ids="1001",
+        default_strategy_mode="M5_INTRADAY",
+        require_killzone=True,
+    )
+    bridge = Mt5Bridge(settings.bridge_dir)
+    bridge.ensure_dir()
+    journal = TradeJournal(settings.journal_db_path)
+
+    ctrl1 = TelegramController(
+        settings=settings,
+        bridge=bridge,
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=journal,
+    )
+    ctrl1.runtime.strategy_mode = "M15_PRECISION"
+    ctrl1.settings.require_killzone = False
+    ctrl1.runtime.trade_alerts_enabled = False
+    ctrl1._save_runtime_state()
+    assert rt_path.exists()
+
+    # Restarted controller restores persisted strategy, KillZone, and alert prefs
+    settings2 = Settings(
+        bridge_dir=tmp_path / "bridge",
+        journal_db_path=tmp_path / "journal.db",
+        runtime_state_path=rt_path,
+        telegram_bot_token="dummy",
+        telegram_allowed_user_ids="1001",
+        default_strategy_mode="M5_INTRADAY",
+        require_killzone=True,
+    )
+    ctrl2 = TelegramController(
+        settings=settings2,
+        bridge=bridge,
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=journal,
+    )
+    assert ctrl2.runtime.strategy_mode == "M15_PRECISION"
+    assert ctrl2.settings.require_killzone is False
+    assert ctrl2.runtime.trade_alerts_enabled is False
+
+    # Unlock halt callback dispatches UNLOCK_HALT command
+    q = SimpleNamespace(
+        data="menu:unlock_halt",
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+        message=SimpleNamespace(reply_text=AsyncMock()),
+    )
+    upd = SimpleNamespace(effective_user=SimpleNamespace(id=1001), callback_query=q, message=None)
+    ctx = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+    asyncio.run(ctrl2.handle_callback(upd, ctx))  # type: ignore[arg-type]
+    cmd_data = json.loads((settings.bridge_dir / "ea_command.json").read_text(encoding="utf-8"))
+    assert cmd_data["action"] == "UNLOCK_HALT"
+
+    # Watchdog sends startup banner on first poll, then stale heartbeat alert when EA freezes >120s
+    ctrl2.runtime.trade_alerts_enabled = True
+    (settings.bridge_dir / "ea_state.json").write_text(
+        json.dumps(
+            {
+                "updated_at_unix": int(time.time()),
+                "symbol": "XAUUSDc",
+                "digits": 3,
+                "bid": 3780.0,
+                "ask": 3780.2,
+                "spread_usd": 0.2,
+                "currency": "USC",
+                "balance": 5000.0,
+                "equity": 5000.0,
+                "free_margin": 5000.0,
+                "daily_pnl_usd": 0.0,
+                "paused": False,
+                "daily_halt": True,
+                "hmr_blackout": False,
+                "positions": [],
+                "pending_orders": [],
+                "closed_deals": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    asyncio.run(ctrl2.watch_ea_state_job(ctx))  # type: ignore[arg-type]
+    assert ctrl2.runtime.startup_notified is True
+    assert "Started" in ctx.bot.send_message.call_args.kwargs["text"]
+
+    # Simulate stale MT5 heartbeat (>120s old)
+    (settings.bridge_dir / "ea_state.json").write_text(
+        json.dumps(
+            {
+                "updated_at_unix": int(time.time()) - 250,
+                "symbol": "XAUUSDc",
+                "digits": 3,
+                "bid": 3780.0,
+                "ask": 3780.2,
+                "spread_usd": 0.2,
+                "currency": "USC",
+                "balance": 5000.0,
+                "equity": 5000.0,
+                "free_margin": 5000.0,
+                "daily_pnl_usd": 0.0,
+                "paused": False,
+                "daily_halt": False,
+                "hmr_blackout": False,
+                "positions": [],
+                "pending_orders": [],
+                "closed_deals": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    asyncio.run(ctrl2.watch_ea_state_job(ctx))  # type: ignore[arg-type]
+    assert ctrl2.runtime.mt5_stale_alerted is True
+    assert "Heartbeat Stale" in ctx.bot.send_message.call_args.kwargs["text"]
 
 
 

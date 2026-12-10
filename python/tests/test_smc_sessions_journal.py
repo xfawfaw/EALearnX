@@ -228,3 +228,65 @@ def test_sync_closed_deals_sums_partial_tp_legs_and_ignores_active_ticket(tmp_pa
     stats = journal.get_stats()
     assert stats.trades_closed == 1
     assert round(stats.net_realized_pnl, 2) == 489.20
+
+
+def test_journal_attributes_signal_slippage_and_side_stats(tmp_path: Path) -> None:
+    from python.src.schemas import EaClosedDeal, MlPrediction
+
+    journal = TradeJournal(tmp_path / "journal.db")
+    pred = MlPrediction(
+        mode="M5_INTRADAY",
+        bar_time_unix=1796700000,
+        timeframe="M5",
+        regime="VOLATILE",
+        regime_probs={"TRENDING": 0.2, "RANGING": 0.2, "VOLATILE": 0.6},
+        prob_long=0.52,
+        prob_short=0.31,
+        threshold=0.41,
+        order_intent="MARKET_BUY",
+        confidence=52,
+        entry_price=3750.00,
+        sl_price=3740.00,
+        tp_price=3780.00,
+        reason="Test attribution",
+        verified_for_live=True,
+    )
+    sig = EaSignalPayload(
+        signal_id="ml_m5_intraday_1796700000_ab12cd",
+        generated_at_unix=1796700001,
+        expires_at_unix=1796700301,
+        bias="BULLISH",
+        order_intent="MARKET_BUY",
+        trade_allowed=True,
+        limit_price=3750.00,
+        sl_price=3740.00,
+        tp_price=3780.00,
+        confidence=0.52,
+        reason="Test attribution",
+    )
+    journal.record_ml_signal(pred, sig, "NY_OVERLAP_KILLZONE")
+
+    # EA comment carries "LX_" + last 14 chars of signal_id
+    pos = EaPosition(
+        ticket=777001,
+        type="BUY",
+        volume=0.40,
+        open_price=3750.45,
+        sl=3740.45,
+        tp=3780.45,
+        profit=10.0,
+        be_applied=False,
+        comment="LX_700000_ab12cd",
+    )
+    journal.upsert_open_position("XAUUSDc", pos)
+    journal.sync_closed_deals(
+        "XAUUSDc",
+        [EaClosedDeal(pos_id=777001, side="BUY", volume=0.40, close_price=3765.00, net_pnl=320.0, closed_at=1796701000)],
+        active_tickets=set(),
+    )
+
+    stats = journal.get_stats()
+    assert stats.buy_wins == 1
+    assert stats.buy_losses == 0
+    assert stats.sell_wins == 0
+    assert stats.avg_slippage_usd == 0.45
