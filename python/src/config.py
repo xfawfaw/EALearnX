@@ -79,9 +79,12 @@ class Settings(BaseSettings):
     ml_killzone_threshold_cap: float = Field(default=0.42, ge=0.0, le=0.95)
     ml_off_killzone_threshold_boost: float = Field(default=0.02, ge=0.0, le=0.30)
 
-    # Exness HMR Guard
+    # Exness HMR Guard & Post-News Continuation Module
     hmr_pre_news_minutes: int = Field(default=15, ge=0, le=120)
     hmr_post_news_minutes: int = Field(default=10, ge=0, le=120)
+    news_trader_enabled: bool = True
+    news_max_risk_pct: float = Field(default=6.0, gt=0.0, le=10.0)
+    news_lead_brief_minutes: int = Field(default=35, ge=5, le=120)
 
     # Journal DB & Persistent Runtime Caches
     journal_db_path: Path = Field(default=PROJECT_ROOT / "data" / "journal.db")

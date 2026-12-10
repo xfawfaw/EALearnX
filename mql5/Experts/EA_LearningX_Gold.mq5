@@ -169,7 +169,7 @@ void CountMyOrders(int &open_pos, int &pending_ord)
 //+------------------------------------------------------------------+
 //| Helper: Check margin & clamp lot size cleanly                    |
 //+------------------------------------------------------------------+
-double ClampLotWithMargin(const double raw_lots, const double entry_price, const ENUM_ORDER_TYPE order_type)
+double ClampLotWithMargin(const double raw_lots, const double entry_price, const ENUM_ORDER_TYPE order_type, const bool bypass_min_split = false)
   {
    double min_lot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
    if(min_lot <= 0.0) min_lot = 0.01;
@@ -181,7 +181,7 @@ double ClampLotWithMargin(const double raw_lots, const double entry_price, const
 
    double lots = MathFloor(raw_lots / step_lot) * step_lot;
    double target_min = min_lot;
-   if(InpUsePartialTP && InpMinSplitLot > target_min)
+   if(!bypass_min_split && InpUsePartialTP && InpMinSplitLot > target_min)
       target_min = MathMin(max_lot, InpMinSplitLot);
    lots = MathMax(target_min, MathMin(max_lot, lots));
    lots = NormalizeDouble(lots, 2);
@@ -848,7 +848,7 @@ void ProcessAiSignal()
    long gen_at = 0;
    long expires_at = 0;
    long max_hold_until = 0;
-   double limit_price = 0.0, sl_price = 0.0, tp_price = 0.0, tp1_price = 0.0, trail_atr_usd = 0.0, lot_scale = -1.0;
+   double limit_price = 0.0, sl_price = 0.0, tp_price = 0.0, tp1_price = 0.0, trail_atr_usd = 0.0, lot_scale = -1.0, risk_lot_override = 0.0;
 
    JsonGetString(json, "order_intent", intent, "NONE");
    JsonGetBool(json, "trade_allowed", trade_allowed, false);
@@ -861,6 +861,7 @@ void ProcessAiSignal()
    JsonGetDouble(json, "tp1_price", tp1_price, 0.0);
    JsonGetDouble(json, "trail_atr_usd", trail_atr_usd, 0.0);
    JsonGetDouble(json, "lot_scale", lot_scale, -1.0);
+   JsonGetDouble(json, "risk_lot_override", risk_lot_override, 0.0);
 
    if(gen_at > 0 && gen_at <= GetLastExecutedSigTs())
      {
@@ -980,7 +981,9 @@ void ProcessAiSignal()
         }
 
       ENUM_ORDER_TYPE otype = is_buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
-      double lots = CalculateLotSize(entry, sl_price, otype, lot_scale);
+      double lots = (risk_lot_override > 0.0)
+                    ? ClampLotWithMargin(risk_lot_override, entry, otype, true)
+                    : CalculateLotSize(entry, sl_price, otype, lot_scale);
       if(lots <= 0.0)
         {
          Print("[EA-LearningX] Lot calculation returned 0 (check margin/SL).");

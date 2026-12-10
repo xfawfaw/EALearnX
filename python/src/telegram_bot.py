@@ -11,7 +11,7 @@ import os
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import time as dt_time, timezone
+from datetime import datetime, time as dt_time, timezone
 
 from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
@@ -30,6 +30,12 @@ from .config import Settings
 from .journal import TradeJournal
 from .ml_engine import MlSignalRunner
 from .ml_trainer import load_bundle
+from .news_trader import (
+    evaluate_post_news_setup,
+    find_next_news_cluster,
+    find_upcoming_news_cluster,
+    format_news_battle_plan_html,
+)
 from .schemas import (
     AnalysisReport,
     EaSignalPayload,
@@ -64,6 +70,8 @@ class BotRuntimeState:
     mt5_stale_alerted: bool = False
     last_calendar_warn_unix: int = 0
     startup_notified: bool = False
+    notified_news_clusters: set[str] = field(default_factory=set)
+    dispatched_news_setups: set[str] = field(default_factory=set)
 
 
 class TelegramController:
@@ -526,6 +534,7 @@ class TelegramController:
             ],
             [
                 InlineKeyboardButton("▸ Analyze Now", callback_data="menu:analyze"),
+                InlineKeyboardButton("◈ News Plan", callback_data="menu:news"),
                 InlineKeyboardButton("◈ ML Models", callback_data="menu:ml_models"),
             ],
             [
@@ -805,6 +814,42 @@ class TelegramController:
             reply_markup=self._stats_keyboard(),
             parse_mode=ParseMode.HTML,
         )
+
+    async def _send_news_plan(self, chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> None:
+        events = []
+        if self.ml_runner is not None and hasattr(self.ml_runner, "feeds"):
+            events = await self.ml_runner.feeds.fetch_economic_calendar()
+        else:
+            events = await self.analyst.feeds.fetch_economic_calendar()
+        cl = find_next_news_cluster(events, datetime.now(timezone.utc))
+        if cl is None:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text="▫ No upcoming High-Impact USD news events found in this week's ForexFactory calendar.",
+                reply_markup=self._build_menu_keyboard(),
+            )
+            return
+        mkt = self.bridge.read_market_context()
+        smc_txt = format_smc_summary(build_smc_snapshot(mkt)) if (mkt is not None and mkt.h1_bars) else ""
+        msg = format_news_battle_plan_html(
+            cl,
+            smc_summary=smc_txt,
+            hmr_pre_min=self.settings.hmr_pre_news_minutes,
+            hmr_post_min=self.settings.hmr_post_news_minutes,
+        )
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text=msg,
+            reply_markup=self._build_menu_keyboard(),
+            parse_mode=ParseMode.HTML,
+        )
+
+    async def cmd_news(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_authorized(update):
+            await self._reject_unauthorized(update)
+            return
+        assert update.message is not None
+        await self._send_news_plan(update.message.chat_id, context)
 
     async def cmd_session(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_authorized(update):
@@ -1125,6 +1170,9 @@ class TelegramController:
                     parse_mode=ParseMode.HTML,
                 )
                 return
+            if action == "news":
+                await self._send_news_plan(query.message.chat_id, context)
+                return
             if action == "status":
                 st_live = self.bridge.read_ea_state()
                 await self._edit_or_reply(
@@ -1393,6 +1441,48 @@ class TelegramController:
             else:
                 await self._broadcast(context, msg, reply_markup=kb)
 
+        # Post-News High-Confluence Continuation Scanner (always Confirm-first, <=6% risk-capped)
+        if (
+            self.settings.news_trader_enabled
+            and self.ml_runner is not None
+            and hasattr(self.ml_runner, "feeds")
+        ):
+            try:
+                events = await self.ml_runner.feeds.fetch_economic_calendar()
+                ea_st = self.bridge.read_ea_state()
+                eq_val = ea_st.equity if ea_st is not None else 5000.0
+                _, _, live_spread = await asyncio.to_thread(self.ml_runner.mt5_feed.fetch_tick_spread)
+                m5_bars = await asyncio.to_thread(self.ml_runner.mt5_feed.fetch_closed_bars, "M5", 120)
+                setup = evaluate_post_news_setup(
+                    m5_bars,
+                    events,
+                    datetime.now(timezone.utc),
+                    account_equity=eq_val,
+                    spread_usd=live_spread,
+                    max_risk_pct=self.settings.news_max_risk_pct,
+                    hmr_post_min=self.settings.hmr_post_news_minutes,
+                )
+                if setup is not None and setup.cluster_key not in self.runtime.dispatched_news_setups:
+                    self.runtime.dispatched_news_setups.add(setup.cluster_key)
+                    nsig = setup.signal_payload
+                    self.runtime.pending_signals[nsig.signal_id] = nsig
+                    kb = self._analysis_keyboard(pending_signal_id=nsig.signal_id)
+                    ev_lbl = html.escape(", ".join(setup.event_titles[:2]))
+                    notes_txt = "\n".join(f"• {html.escape(n)}" for n in setup.confluence_notes)
+                    msg = (
+                        f"<b>⚡ POST-NEWS {setup.direction} ({setup.trigger_type})</b> · <i>CONFIRM REQUIRED</i>\n"
+                        "──────────────────\n"
+                        f"<b>EVENT</b>   <code>{ev_lbl}</code>\n"
+                        f"<b>ENTRY</b>   <code>{setup.entry_price:.2f}</code>  ·  <b>LOT</b> <code>{setup.risk_lot:.2f}</code> <i>({setup.risk_pct:.1f}% risk)</i>\n"
+                        f"<b>SL</b>      <code>{setup.sl_price:.2f}</code>  ·  <b>TP1</b> <code>{setup.tp1_price:.2f}</code>  ·  <b>TP2</b> <code>{setup.tp2_price:.2f}</code>\n"
+                        f"<b>TRAIL</b>   <code>${setup.trail_usd:.2f}</code>\n"
+                        "──────────────────\n"
+                        f"{notes_txt}"
+                    )
+                    await self._broadcast(context, msg, reply_markup=kb)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Post-news scanner skipped: %s", exc)
+
     async def scheduled_ml_retrain_job(self, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Daily walk-forward retrain across both strategy modes at rollover hour."""
         if self.ml_runner is None:
@@ -1490,6 +1580,37 @@ class TelegramController:
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Calendar stale alert skipped: %s", exc)
 
+        if (
+            self.settings.news_trader_enabled
+            and self.ml_runner is not None
+            and hasattr(self.ml_runner, "feeds")
+            and self.runtime.trade_alerts_enabled
+            and self.settings.telegram_allowed_user_ids
+        ):
+            cached_events = getattr(self.ml_runner.feeds, "_calendar_cache", [])
+            upcoming = find_upcoming_news_cluster(
+                cached_events,
+                datetime.now(timezone.utc),
+                lead_minutes=self.settings.news_lead_brief_minutes,
+            )
+            if upcoming is not None and upcoming.cluster_key not in self.runtime.notified_news_clusters:
+                self.runtime.notified_news_clusters.add(upcoming.cluster_key)
+                mkt = self.bridge.read_market_context()
+                smc_txt = format_smc_summary(build_smc_snapshot(mkt)) if (mkt is not None and mkt.h1_bars) else ""
+                try:
+                    await self._broadcast(
+                        context,
+                        format_news_battle_plan_html(
+                            upcoming,
+                            smc_summary=smc_txt,
+                            hmr_pre_min=self.settings.hmr_pre_news_minutes,
+                            hmr_post_min=self.settings.hmr_post_news_minutes,
+                        ),
+                        reply_markup=self._build_menu_keyboard(),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Upcoming news plan broadcast skipped: %s", exc)
+
         for ticket in sorted(set(pos_map.keys()) - self.runtime.known_position_tickets):
             p = pos_map[ticket]
             if self.runtime.trade_alerts_enabled:
@@ -1560,6 +1681,7 @@ class TelegramController:
         app.add_handler(CommandHandler("smc", self.cmd_smc))
         app.add_handler(CommandHandler("stats", self.cmd_stats))
         app.add_handler(CommandHandler("analyze", self.cmd_analyze))
+        app.add_handler(CommandHandler("news", self.cmd_news))
         app.add_handler(CommandHandler("mode", self.cmd_mode))
         app.add_handler(CommandHandler("session", self.cmd_session))
         app.add_handler(CommandHandler("be", self.cmd_be))
