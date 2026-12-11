@@ -112,6 +112,16 @@ class TelegramController:
             strat = raw.get("strategy_mode")
             if strat in {"M15_PRECISION", "M5_INTRADAY"}:
                 self.runtime.strategy_mode = strat
+            saved_mode = raw.get("mode")
+            if saved_mode in {"auto", "confirm", "pause"}:
+                if (
+                    saved_mode == "auto"
+                    and self.ml_runner is not None
+                    and not self.ml_runner.is_mode_verified(self.runtime.strategy_mode)
+                ):
+                    self.runtime.mode = "confirm"
+                else:
+                    self.runtime.mode = saved_mode
             if "require_killzone" in raw:
                 self.settings.require_killzone = bool(raw["require_killzone"])
             if "trade_alerts_enabled" in raw:
@@ -129,6 +139,7 @@ class TelegramController:
             tmp.write_text(
                 json.dumps(
                     {
+                        "mode": self.runtime.mode,
                         "strategy_mode": self.runtime.strategy_mode,
                         "require_killzone": self.settings.require_killzone,
                         "trade_alerts_enabled": self.runtime.trade_alerts_enabled,
@@ -903,6 +914,7 @@ class TelegramController:
             and not self.ml_runner.is_mode_verified(self.runtime.strategy_mode)
         ):
             self.runtime.mode = "confirm"
+            self._save_runtime_state()
             self.bridge.send_command("RESUME")
             await update.message.reply_text(
                 f"⚠️ AUTO blocked: {self.runtime.strategy_mode} ML bundle is unverified (PF < 1.05 or trades < 20). Staying in CONFIRM."
@@ -910,6 +922,7 @@ class TelegramController:
             return
 
         self.runtime.mode = new_mode
+        self._save_runtime_state()
         if new_mode == "pause":
             self.bridge.send_command("PAUSE")
         else:
@@ -1070,6 +1083,7 @@ class TelegramController:
             ):
                 if self.runtime.mode == "auto":
                     self.runtime.mode = "confirm"
+                    self._save_runtime_state()
                 if self.runtime.mode != "pause":
                     self.bridge.send_command("RESUME")
                 await self._safe_answer(query, "AUTO blocked: ML model unverified", show_alert=True)
@@ -1083,6 +1097,7 @@ class TelegramController:
 
             already_selected = self.runtime.mode == new_mode
             self.runtime.mode = new_mode
+            self._save_runtime_state()
             ea_cmd = "PAUSE" if new_mode == "pause" else "RESUME"
             self.bridge.send_command(ea_cmd)
             toast = (
@@ -1113,6 +1128,7 @@ class TelegramController:
                 and not self.ml_runner.is_mode_verified(new_strat)
             ):
                 self.runtime.mode = "confirm"
+                self._save_runtime_state()
                 downgraded = True
             toast = (
                 f"Already on {new_strat}"

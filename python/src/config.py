@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     ml_retrain_hour_utc: int = Field(default=22, ge=0, le=23)
     ml_min_sl_usd: float = Field(default=8.5, ge=0.0)
     ml_max_sl_usd: float = Field(default=15.0, gt=0.0)
+    ml_tiered_min_sl_usd: float = Field(default=7.0, ge=0.0)
+    ml_tiered_sl_prob_boost: float = Field(default=0.04, ge=0.0, le=0.30)
     ml_pre_be_timestop_minutes: int = Field(default=30, ge=0, le=240)
     ml_cent_lot_min: float = Field(default=0.42, gt=0.0)
     ml_cent_lot_max: float = Field(default=0.56, gt=0.0)

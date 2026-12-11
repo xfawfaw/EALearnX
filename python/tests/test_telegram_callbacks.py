@@ -687,6 +687,44 @@ def test_runtime_state_persistence_unlock_halt_and_watchdog_alerts(tmp_path: Pat
     assert "Heartbeat Stale" in ctx.bot.send_message.call_args.kwargs["text"]
 
 
+def test_mode_auto_persists_across_restart_even_when_default_is_pause(tmp_path) -> None:
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        journal_db_path=tmp_path / "journal.db",
+        runtime_state_path=tmp_path / "runtime_state.json",
+        calendar_cache_path=tmp_path / "calendar_cache.json",
+        telegram_allowed_user_ids=[12345],
+        default_execution_mode="pause",
+    )
+    bridge = Mt5Bridge(settings.bridge_dir)
+    analyst = SimpleNamespace()
+    journal = TradeJournal(settings.journal_db_path)
+
+    ml_runner = SimpleNamespace(is_mode_verified=lambda mode: True)
+    ctrl = TelegramController(settings=settings, bridge=bridge, analyst=analyst, journal=journal, ml_runner=ml_runner)  # type: ignore[arg-type]
+    assert ctrl.runtime.mode == "pause"
+
+    query = SimpleNamespace(
+        data="menu:mode:auto",
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+        message=SimpleNamespace(reply_text=AsyncMock()),
+    )
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=12345),
+        callback_query=query,
+    )
+    asyncio.run(ctrl.handle_callback(update, SimpleNamespace()))  # type: ignore[arg-type]
+    assert ctrl.runtime.mode == "auto"
+    assert settings.runtime_state_path.exists()
+
+    # Restart with default_execution_mode="pause" -> must restore "auto"
+    ctrl_restarted = TelegramController(settings=settings, bridge=bridge, analyst=analyst, journal=journal, ml_runner=ml_runner)  # type: ignore[arg-type]
+    assert ctrl_restarted.runtime.mode == "auto"
+
+
 
 
 

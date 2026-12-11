@@ -333,9 +333,23 @@ class MlSignalRunner:
                     f"SL distance ${sl_dist:.2f} > ${self.settings.ml_max_sl_usd:.2f} volatility cap"
                 )
             elif self.settings.ml_min_sl_usd > 0.0 and sl_dist < self.settings.ml_min_sl_usd:
-                blockers.append(
-                    f"SL distance ${sl_dist:.2f} < ${self.settings.ml_min_sl_usd:.2f} volatility floor"
-                )
+                tiered_floor = self.settings.ml_tiered_min_sl_usd
+                tiered_enabled = 0.0 < tiered_floor < self.settings.ml_min_sl_usd
+                win_prob = pred.prob_long if pred.order_intent == "MARKET_BUY" else pred.prob_short
+                req_prob = round(min(0.95, pred.threshold + self.settings.ml_tiered_sl_prob_boost), 4)
+                if not tiered_enabled or sl_dist < tiered_floor:
+                    eff_floor = tiered_floor if tiered_enabled else self.settings.ml_min_sl_usd
+                    blockers.append(
+                        f"SL distance ${sl_dist:.2f} < ${eff_floor:.2f} volatility floor"
+                    )
+                elif pred.regime == "RANGING":
+                    blockers.append(
+                        f"SL distance ${sl_dist:.2f} < ${self.settings.ml_min_sl_usd:.2f} volatility floor (RANGING blocked)"
+                    )
+                elif win_prob < req_prob:
+                    blockers.append(
+                        f"SL distance ${sl_dist:.2f} < ${self.settings.ml_min_sl_usd:.2f} volatility floor (P={win_prob:.2f} < {req_prob:.2f})"
+                    )
 
         trade_allowed = (
             pred.order_intent != "NONE"
@@ -461,6 +475,8 @@ class MlSignalRunner:
                 "require_killzone": self.settings.require_killzone,
                 "min_sl_usd": self.settings.ml_min_sl_usd,
                 "max_sl_usd": self.settings.ml_max_sl_usd,
+                "tiered_min_sl_usd": self.settings.ml_tiered_min_sl_usd,
+                "tiered_sl_prob_boost": self.settings.ml_tiered_sl_prob_boost,
                 "pre_be_timestop_minutes": self.settings.ml_pre_be_timestop_minutes,
                 "h1_df": h1_df,
                 "smc_gate_enabled": self.settings.ml_smc_gate_enabled,

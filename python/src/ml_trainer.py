@@ -604,6 +604,9 @@ def simulate_finalized_oos_backtest(
     cent_lot_min: float = 0.36,
     cent_lot_max: float = 0.50,
     fallback_lot: float = 0.02,
+    tiered_min_sl_usd: float = 0.0,
+    tiered_sl_prob_boost: float = 0.04,
+    regime_labels: np.ndarray | None = None,
 ) -> tuple[int, float, float, float]:
     """Simulate full finalized strategy (V3 SMC + KZ/Off-KZ threshold + Variant E + B2 Layering)."""
     start_idx = slice_obj.start or 0
@@ -653,8 +656,14 @@ def simulate_finalized_oos_backtest(
         sl_dist = spec.sl_atr * float(atrs[idx])
         if max_sl_usd > 0.0 and sl_dist > max_sl_usd:
             continue
+        tiered_boost = 0.0
         if min_sl_usd > 0.0 and sl_dist < min_sl_usd:
-            continue
+            tiered_enabled = 0.0 < tiered_min_sl_usd < min_sl_usd
+            if not tiered_enabled or sl_dist < tiered_min_sl_usd:
+                continue
+            if regime_labels is not None and str(regime_labels[idx]) == "RANGING":
+                continue
+            tiered_boost = max(0.0, float(tiered_sl_prob_boost))
 
         ts = int(ts_arr[idx])
         sess = evaluate_session(datetime.fromtimestamp(ts, tz=timezone.utc))
@@ -668,6 +677,8 @@ def simulate_finalized_oos_backtest(
             if sess.in_killzone or off_killzone_threshold_boost <= 0.0
             else round(min(0.95, kz_base + off_killzone_threshold_boost), 4)
         )
+        if tiered_boost > 0.0:
+            eff_th = round(min(0.95, eff_th + tiered_boost), 4)
         pl, ps = float(probs_long[k]), float(probs_short[k])
         long_ok = pl >= eff_th and pl > ps
         short_ok = ps >= eff_th and ps > pl
@@ -971,6 +982,8 @@ def train_and_validate_mode(
     b2_layering: bool = False,
     cent_lot_min: float = 0.0,
     cent_lot_max: float = 0.0,
+    tiered_min_sl_usd: float = 0.0,
+    tiered_sl_prob_boost: float = 0.04,
 ) -> TrainedBundle:
     """Train regime & direction models, run walk-forward OOS validation, and apply gating/rollback."""
     models_dir = Path(models_dir)
@@ -1031,7 +1044,7 @@ def train_and_validate_mode(
     # 3. Fit RegimeModel on train split ONLY
     X_regime = features_df[list(REGIME_COLUMNS)].to_numpy(dtype=float)
     regime_model = RegimeModel.fit(X_regime[train_slice], random_state=42)
-    regime_probs, _ = regime_model.predict_proba_causal(X_regime)
+    regime_probs, regime_labels = regime_model.predict_proba_causal(X_regime)
 
     # Construct model features X_full: 41 feature cols + 3 regime prob cols = 44 columns
     X_features = features_df[list(FEATURE_COLUMNS)].to_numpy(dtype=float)
@@ -1064,8 +1077,9 @@ def train_and_validate_mode(
         atr_vals = np.maximum(features_df["atr_14"].to_numpy(dtype=float), 0.5)
         if max_sl_usd > 0.0:
             bar_ok &= (spec.sl_atr * atr_vals) <= max_sl_usd
-        if min_sl_usd > 0.0:
-            bar_ok &= (spec.sl_atr * atr_vals) >= min_sl_usd
+        eff_min_sl = tiered_min_sl_usd if (0.0 < tiered_min_sl_usd < min_sl_usd) else min_sl_usd
+        if eff_min_sl > 0.0:
+            bar_ok &= (spec.sl_atr * atr_vals) >= eff_min_sl
     if require_killzone and "t" in features_df.columns:
         ts_vals = features_df["t"].to_numpy(dtype=int)
         kz_flags = np.array(
@@ -1111,6 +1125,9 @@ def train_and_validate_mode(
             "cent_lot_min": cent_lot_min,
             "cent_lot_max": cent_lot_max,
             "fallback_lot": lot_total,
+            "tiered_min_sl_usd": tiered_min_sl_usd,
+            "tiered_sl_prob_boost": tiered_sl_prob_boost,
+            "regime_labels": np.asarray(regime_labels),
         }
         best_th = search_best_finalized_threshold(
             features_df,

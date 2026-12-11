@@ -79,6 +79,8 @@ def test_ml_models_and_settings_defaults(tmp_path):
     assert s.ml_retrain_hour_utc == 22
     assert s.ml_min_sl_usd == 8.5
     assert s.ml_max_sl_usd == 15.0
+    assert s.ml_tiered_min_sl_usd == 7.0
+    assert s.ml_tiered_sl_prob_boost == 0.04
     assert s.ml_pre_be_timestop_minutes == 30
     assert s.ml_cent_lot_min == 0.42
     assert s.ml_cent_lot_max == 0.56
