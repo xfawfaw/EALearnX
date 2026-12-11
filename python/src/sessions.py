@@ -42,12 +42,12 @@ def evaluate_session(now_utc: datetime | None = None) -> SessionStatus:
         )
 
     # Friday late session guard (avoid holding fresh entries into weekend gap)
-    if weekday == 4 and t >= time(19, 0):
+    if weekday == 4 and t >= time(15, 0):
         return SessionStatus(
             session_name="FRIDAY_LATE_GUARD",
             in_killzone=False,
             market_open=True,
-            reason="Blocked: Friday >= 19:00 UTC weekend gap guard.",
+            reason="Blocked: Friday >= 15:00 UTC (22:00 WIB) pre-weekend guard.",
         )
 
     # Exness daily rollover / low-liquidity spread spike window (21:00 - 23:00 UTC)

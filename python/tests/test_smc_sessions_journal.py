@@ -54,6 +54,17 @@ def test_session_killzones_and_blocks() -> None:
     assert ny_late.in_killzone is False
     assert ny_late.session_name == "NY_LATE_SESSION"
 
+    # Friday 14:55 UTC (21:55 WIB) -> Still inside NY Overlap Kill Zone
+    fri_ok = evaluate_session(datetime(2026, 11, 13, 14, 55, tzinfo=timezone.utc))
+    assert fri_ok.in_killzone is True
+    assert fri_ok.session_name == "NY_OVERLAP_KILLZONE"
+
+    # Friday >= 15:00 UTC (22:00 WIB) -> Friday late guard blocks new entries
+    fri_cut = evaluate_session(datetime(2026, 11, 13, 15, 0, tzinfo=timezone.utc))
+    assert fri_cut.in_killzone is False
+    assert fri_cut.market_open is True
+    assert fri_cut.session_name == "FRIDAY_LATE_GUARD"
+
     # Friday 19:00 UTC -> Friday late guard remains outside kill zone
     fri_late = evaluate_session(datetime(2026, 11, 13, 19, 0, tzinfo=timezone.utc))
     assert fri_late.in_killzone is False

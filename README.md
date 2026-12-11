@@ -80,7 +80,7 @@ Configured in [sessions.py](python/src/sessions.py) (`REQUIRE_KILLZONE=true`):
 | **Pre-NY Lull** | `11:00 – 12:00` | `18:00 – 19:00` | Blocked when `KillZone: ON` |
 | **NY / Overlap Kill Zone** | `12:00 – 19:00` | `19:00 – 02:00` | **Active** (`th = 0.42`, `+0.04` in `$7.00–$8.49` SL tier) |
 | **Daily Rollover Block** | `21:00 – 23:00` | `04:00 – 06:00` | Blocked (spread spike guard) |
-| **Friday Late Guard** | `>= 19:00` Fri | `>= 02:00` Sat | Blocked (weekend gap guard) |
+| **Friday Late Guard** | `>= 15:00` Fri | `>= 22:00` Fri | Blocked (pre-weekend liquidity & gap guard) |
 | **Weekend Closed** | Fri `21:55` – Sun `22:00` | Sat `04:55` – Mon `05:00` | Market closed |
 | **Exness HMR News Guard** | `15m` pre / `10m` post | `15m` pre / `10m` post | High-impact USD news blackout |
 
