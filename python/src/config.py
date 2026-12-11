@@ -84,6 +84,7 @@ class Settings(BaseSettings):
     ml_killzone_threshold_floor: float = Field(default=0.41, ge=0.0, le=0.95)
     ml_killzone_threshold_cap: float = Field(default=0.42, ge=0.0, le=0.95)
     ml_off_killzone_threshold_boost: float = Field(default=0.02, ge=0.0, le=0.30)
+    ml_min_prob_gap: float = Field(default=0.06, ge=0.0, le=0.50)
 
     # Exness HMR Guard & Post-News Continuation Module
     hmr_pre_news_minutes: int = Field(default=15, ge=0, le=120)

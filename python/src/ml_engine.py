@@ -120,10 +120,14 @@ class MlSignalRunner:
             else round(min(0.95, base_threshold + boost), 4)
         )
 
-        long_ok = prob_long >= threshold and prob_long > prob_short
-        short_ok = prob_short >= threshold and prob_short > prob_long
+        min_gap = max(0.0, float(self.settings.ml_min_prob_gap))
+        long_ok = prob_long >= threshold and (prob_long - prob_short) >= min_gap and prob_long > prob_short
+        short_ok = prob_short >= threshold and (prob_short - prob_long) >= min_gap and prob_short > prob_long
 
         alignment_notes: list[str] = []
+        if min_gap > 0.0 and not long_ok and not short_ok and max(prob_long, prob_short) >= threshold:
+            gap = abs(prob_long - prob_short)
+            alignment_notes.append(f"ML gap veto ({gap:.2f} < {min_gap:.2f})")
         if (
             self.settings.ml_htf_ema_veto
             and mode == "M5_INTRADAY"
@@ -296,10 +300,11 @@ class MlSignalRunner:
             if ea_state.paused:
                 blockers.append("MT5 EA paused")
             unheld = [p for p in ea_state.positions if not p.held]
-            at_risk = [p for p in unheld if not p.be_applied]
+            at_risk = [p for p in unheld if (not p.be_applied) or (p.tp1_done is False)]
             if at_risk:
+                stage = "pre-TP1" if (at_risk[0].be_applied and at_risk[0].tp1_done is False) else "pre-BE"
                 blockers.append(
-                    f"Active unheld position #{at_risk[0].ticket} still at risk (pre-BE)"
+                    f"Active unheld position #{at_risk[0].ticket} still at risk ({stage})"
                 )
             elif len(unheld) >= 4:
                 blockers.append(f"Max 4 unheld positions running ({len(unheld)} active)")
@@ -484,6 +489,7 @@ class MlSignalRunner:
                 "killzone_threshold_floor": self.settings.ml_killzone_threshold_floor,
                 "killzone_threshold_cap": self.settings.ml_killzone_threshold_cap,
                 "off_killzone_threshold_boost": self.settings.ml_off_killzone_threshold_boost,
+                "min_prob_gap": self.settings.ml_min_prob_gap,
                 "b2_layering": True,
                 "cent_lot_min": self.settings.ml_cent_lot_min,
                 "cent_lot_max": self.settings.ml_cent_lot_max,

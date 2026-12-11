@@ -607,6 +607,7 @@ def simulate_finalized_oos_backtest(
     tiered_min_sl_usd: float = 0.0,
     tiered_sl_prob_boost: float = 0.04,
     regime_labels: np.ndarray | None = None,
+    min_prob_gap: float = 0.0,
 ) -> tuple[int, float, float, float]:
     """Simulate full finalized strategy (V3 SMC + KZ/Off-KZ threshold + Variant E + B2 Layering)."""
     start_idx = slice_obj.start or 0
@@ -680,8 +681,8 @@ def simulate_finalized_oos_backtest(
         if tiered_boost > 0.0:
             eff_th = round(min(0.95, eff_th + tiered_boost), 4)
         pl, ps = float(probs_long[k]), float(probs_short[k])
-        long_ok = pl >= eff_th and pl > ps
-        short_ok = ps >= eff_th and ps > pl
+        long_ok = pl >= eff_th and pl > ps and (pl - ps) >= min_prob_gap
+        short_ok = ps >= eff_th and ps > pl and (ps - pl) >= min_prob_gap
         if htf_diff is not None:
             hd = float(htf_diff[idx])
             if long_ok and hd < 0.0:
@@ -984,6 +985,7 @@ def train_and_validate_mode(
     cent_lot_max: float = 0.0,
     tiered_min_sl_usd: float = 0.0,
     tiered_sl_prob_boost: float = 0.04,
+    min_prob_gap: float = 0.0,
 ) -> TrainedBundle:
     """Train regime & direction models, run walk-forward OOS validation, and apply gating/rollback."""
     models_dir = Path(models_dir)
@@ -1128,6 +1130,7 @@ def train_and_validate_mode(
             "tiered_min_sl_usd": tiered_min_sl_usd,
             "tiered_sl_prob_boost": tiered_sl_prob_boost,
             "regime_labels": np.asarray(regime_labels),
+            "min_prob_gap": min_prob_gap,
         }
         best_th = search_best_finalized_threshold(
             features_df,

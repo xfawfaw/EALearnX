@@ -154,6 +154,7 @@ class EaPosition(BaseModel):
     tp: float
     profit: float
     be_applied: bool
+    tp1_done: bool | None = None
     held: bool = False
     comment: str = ""
 

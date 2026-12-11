@@ -742,4 +742,166 @@ def test_runner_tiered_sl_floor_regime_and_prob_gates(tmp_path) -> None:
     assert sig_ok is not None and sig_ok.trade_allowed is True
 
 
+def test_runner_blocks_b2_pyramid_when_manual_be_before_tp1(tmp_path) -> None:
+    import json
+    from unittest.mock import MagicMock
+    from python.src.schemas import EaPosition, EaState, MlPrediction
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        require_killzone=True,
+        ml_min_sl_usd=8.5,
+        ml_max_sl_usd=15.0,
+    )
+    m15_df = _bars(350, 900)
+    m5_df = _bars(500, 300)
+    bridge = Mt5Bridge(settings.bridge_dir)
+    now_kill = datetime(2026, 11, 16, 13, 30, tzinfo=timezone.utc)
+
+    pred = MlPrediction(
+        mode="M5_INTRADAY",
+        bar_time_unix=int(m5_df["t"].iloc[-1]),
+        timeframe="M5",
+        regime="VOLATILE",
+        prob_long=0.28,
+        prob_short=0.48,
+        threshold=0.42,
+        order_intent="MARKET_SELL",
+        confidence=48,
+        entry_price=3693.84,
+        sl_price=3704.0,
+        tp1_price=3683.68,
+        tp_price=3666.0,
+        trail_atr_usd=10.16,
+        max_hold_until_unix=int(now_kill.timestamp()) + 32 * 300,
+        lot_scale=0.5,
+        smc_path="inst_trend",
+        reason="SMC OK [Trend]",
+        verified_for_live=True,
+    )
+
+    # Manual early BE before TP1: be_applied=True, tp1_done=False -> MUST block B2 pyramid
+    state_pre_tp1 = EaState(
+        updated_at_unix=int(now_kill.timestamp()),
+        symbol="XAUUSDc",
+        digits=3,
+        bid=3693.80,
+        ask=3694.00,
+        spread_usd=0.20,
+        balance=5000.0,
+        equity=5200.0,
+        free_margin=4800.0,
+        daily_pnl_usd=200.0,
+        paused=False,
+        daily_halt=False,
+        hmr_blackout=False,
+        positions=[
+            EaPosition(
+                ticket=4904017165,
+                type="SELL",
+                volume=0.67,
+                open_price=3698.81,
+                sl=3698.51,
+                tp=3665.53,
+                profit=280.0,
+                be_applied=True,
+                tp1_done=False,
+                held=False,
+            )
+        ],
+    )
+    bridge._atomic_write_json(bridge.state_path, json.loads(state_pre_tp1.model_dump_json()))
+    r_block = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), bridge)
+    r_block._bundles["M5_INTRADAY"] = object()  # type: ignore[assignment]
+    r_block.predict_mode = MagicMock(return_value=(pred, m5_df))
+    _, sig_block, _ = asyncio.run(r_block.step_live_cycle("M5_INTRADAY", "auto", now_utc=now_kill))
+    assert sig_block is not None
+    assert sig_block.trade_allowed is False
+    assert "pre-tp1" in sig_block.reason.lower()
+
+    # Once TP1 is done (tp1_done=True) AND BE locked -> B2 pyramid allowed
+    state_post_tp1 = state_pre_tp1.model_copy(
+        update={"positions": [state_pre_tp1.positions[0].model_copy(update={"tp1_done": True})]}
+    )
+    bridge._atomic_write_json(bridge.state_path, json.loads(state_post_tp1.model_dump_json()))
+    r_allow = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), bridge)
+    r_allow._bundles["M5_INTRADAY"] = object()  # type: ignore[assignment]
+    r_allow.predict_mode = MagicMock(return_value=(pred, m5_df))
+    _, sig_allow, _ = asyncio.run(r_allow.step_live_cycle("M5_INTRADAY", "auto", now_utc=now_kill))
+    assert sig_allow is not None
+    assert sig_allow.trade_allowed is True
+
+
+def test_runner_blocks_coinflip_ml_probability_gap(tmp_path) -> None:
+    from unittest.mock import patch
+    from python.src.ml_regime import RegimeModel
+    from python.src.ml_trainer import TrainedBundle
+    from python.src.schemas import MlMetricsSummary
+    from python.src.smc import SmcMlGateResult
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        ml_min_prob_gap=0.06,
+    )
+    m15_df = _bars(350, 900)
+    m5_df = _bars(500, 300)
+
+    class _ConstProbModel:
+        def __init__(self, p1: float) -> None:
+            self.p1 = p1
+
+        def predict_proba(self, X: np.ndarray) -> np.ndarray:
+            n = len(X)
+            return np.column_stack([np.full(n, 1.0 - self.p1), np.full(n, self.p1)])
+
+    class _FakeRegime(RegimeModel):
+        def __init__(self) -> None:
+            pass
+
+        def predict_proba_causal(self, X: np.ndarray):
+            n = len(X)
+            return np.tile(np.array([[0.1, 0.1, 0.8]]), (n, 1)), ["VOLATILE"] * n
+
+    def _runner(p_l: float, p_s: float) -> MlSignalRunner:
+        r = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
+        r._bundles["M5_INTRADAY"] = TrainedBundle(
+            mode="M5_INTRADAY",
+            feature_cols=[],
+            regime_model=_FakeRegime(),
+            xgb_long=_ConstProbModel(p_l),
+            xgb_short=_ConstProbModel(p_s),
+            threshold=0.41,
+            metrics=MlMetricsSummary(
+                mode="M5_INTRADAY",
+                trained_at_unix=1795816809,
+                oos_trades=40,
+                oos_win_rate=0.65,
+                oos_profit_factor=2.0,
+                oos_net_pnl_usd=1000.0,
+                chosen_threshold=0.41,
+                verified_for_live=True,
+            ),
+        )
+        return r
+
+    pass_gate = SmcMlGateResult(
+        allowed=True, path="inst_trend", reason="SMC OK [Trend]: test",
+        h1_trend="BEARISH", h1_pd=0.60, m15_trend="BEARISH", m15_pd=0.55,
+        factors=("BearFVG",), confluence_score=0.5,
+    )
+    kz_time = datetime(2026, 11, 30, 13, 30, tzinfo=timezone.utc)
+
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
+        pred_coin, _ = _runner(0.436, 0.437).predict_mode("M5_INTRADAY", now_utc=kz_time)
+        assert pred_coin.order_intent == "NONE"
+        assert "gap veto" in pred_coin.reason.lower()
+
+        pred_ok, _ = _runner(0.35, 0.45).predict_mode("M5_INTRADAY", now_utc=kz_time)
+        assert pred_ok.order_intent == "MARKET_SELL"
+
+
 

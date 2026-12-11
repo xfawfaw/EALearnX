@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![MetaTrader 5](https://img.shields.io/badge/MQL5-Exness_MT5-1E88E5)](mql5/Experts/EA_LearningX_Gold.mq5)
 [![ML](https://img.shields.io/badge/ML-XGBoost_%2B_HMM-FF6F00)](python/src/ml_trainer.py)
-[![Tests](https://img.shields.io/badge/Pytest-76_Passing-2EA44F)](python/tests/)
+[![Tests](https://img.shields.io/badge/Pytest-78_Passing-2EA44F)](python/tests/)
 [![Platform](https://img.shields.io/badge/OS-Windows_PowerShell-0078D6?logo=windows&logoColor=white)](scripts/start_background.ps1)
 
 [Architecture](#architecture) · [Strategy A++](#strategy-a) · [News Module](#post-news-continuation-module) · [Kill-Zones](#kill-zones--sessions) · [Quickstart](#quickstart) · [Silent Background Mode](#silent-background-mode) · [Reference](#interactive-reference)
@@ -46,7 +46,8 @@ Live **Strategy A++** runs `M5_INTRADAY` with:
 - **Live `H1 P/D` Pricing:** `evaluate_smc_ml_gate()` evaluates current closed M15 `px` inside the H1 swing range (`[swing_low, swing_high]`), eliminating 1-hour stale H1-close lockouts while keeping H1 structure strictly causal.
 - **No Lagging M15 EMA Hard Veto (`ml_htf_ema_veto = False`):** `htf_ema_21_50_diff` remains an ML input feature, while directional structure gating is handled cleanly by the V3 SMC Gate.
 - **Tiered Regime-Gated SL Window & Time-Stop:** Standard window **`$8.50–$15.00`** (`th = 0.42` in Kill-Zone). Tighter **`$7.00–$8.49`** setups are allowed **only** when HMM regime `!= RANGING` (`VOLATILE`/`TRENDING`) **and** winning ML probability `>= th + 0.04` (`0.46`). Blocks `< $7.00` and `> $15.00`; closes un-BE'd underwater positions after **`30 min`** (`InpPreBeTimeStopMin = 30`).
-- **Variant E Split-TP + B2 Layering:** Closes `50%` at TP1 (`+$0.30` Break-Even lock on runner), trails the remaining `50%` runner by `1.5 × ATR`, and allows up to `4` stacked same-side layers once existing positions are at Break-Even.
+- **Variant E Split-TP + B2 Layering (`TP1Done`-Gated):** Closes `50%` at TP1 (`+$0.30` Break-Even lock on runner), trails the remaining `50%` runner by `1.5 × ATR`, and allows up to `4` stacked same-side layers only once existing positions have both hit TP1 (`tp1_done`) and locked Break-Even (preventing premature layering on manual early BE).
+- **Directional ML Gap Guard (`ml_min_prob_gap = 0.06`):** Requires `|P(win) - P(opp)| >= 0.06` on all entries to filter late-session coin flips while preserving full trend frequency.
 - **Dynamic Equity-Scaled Cent Lots (Option A++):** Base **`0.42–0.56`** Cent lots (`60%` SMC confluence + `40%` ML edge) multiplied by `clamp(Equity / 5000.0, 0.50, 1.50)` — auto-scaling from `0.21–0.28` in drawdown, `0.42–0.56` at `5,000 USC`, up to **`0.63–0.84`** hard cap at `7,500+ USC`, displayed live on MT5 (`Scale: X.XXx`) and Telegram.
 
 | Parameter | `M5_INTRADAY` (`M5 B2` — Live) | `M15_PRECISION` (`M15 B2`) |
@@ -176,6 +177,7 @@ With Exness MT5 open and logged in:
 | `ml_htf_ema_veto` | `False` | [config.py](python/src/config.py) |
 | `ml_killzone_threshold_floor` / `cap` | `0.41` / `0.42` | [config.py](python/src/config.py) |
 | `ml_off_killzone_threshold_boost` | `+0.02` | [config.py](python/src/config.py) |
+| `ml_min_prob_gap` | `0.06` | [config.py](python/src/config.py) |
 
 </details>
 
@@ -206,7 +208,7 @@ EA-LearningX/
 │   │   ├── news_trader.py              # T-35m Battle Plan & <=6% post-news continuation
 │   │   ├── schemas.py                  # Pydantic IPC & ML schemas
 │   │   └── telegram_bot.py             # Inline keyboard UI, alerts & commands
-│   └── tests/                          # 76 unit & integration tests
+│   └── tests/                          # 78 unit & integration tests
 ├── scripts/
 │   ├── compile_ea.ps1                  # MetaEditor64 compile & deploy to MT5 terminal
 │   ├── train_ml.py                     # CLI walk-forward trainer & OOS validator

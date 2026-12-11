@@ -37,6 +37,7 @@ def _make_controller(tmp_path: Path, default_mode: str = "auto") -> TelegramCont
         telegram_bot_token="123:test",
         telegram_allowed_user_ids=[5462088246],
         mt5_files_dir=tmp_path,
+        runtime_state_path=tmp_path / "runtime_state.json",
         default_execution_mode=default_mode,  # type: ignore[arg-type]
     )
     bridge = Mt5Bridge(tmp_path)

@@ -728,7 +728,8 @@ int CountAtRiskUnheldPositions()
       if(g_pos.SelectByIndex(i) && g_pos.Symbol() == _Symbol && g_pos.Magic() == InpMagicNumber)
         {
          if(!IsHeldPosition(g_pos.Ticket(), g_pos.Comment()) &&
-            !IsPositionBreakEvenLocked(g_pos.PositionType(), g_pos.PriceOpen(), g_pos.StopLoss()))
+            (!IsPositionBreakEvenLocked(g_pos.PositionType(), g_pos.PriceOpen(), g_pos.StopLoss()) ||
+             (InpUsePartialTP && !IsTP1Done(g_pos.Ticket()))))
             count++;
         }
      }
@@ -1235,14 +1236,16 @@ void ExportEaState()
       first_pos = false;
 
       string ptype = (g_pos.PositionType() == POSITION_TYPE_BUY) ? "BUY" : "SELL";
-      bool be_done = IsPositionBreakEvenLocked(g_pos.PositionType(), g_pos.PriceOpen(), g_pos.StopLoss());
+      bool be_done  = IsPositionBreakEvenLocked(g_pos.PositionType(), g_pos.PriceOpen(), g_pos.StopLoss());
+      bool tp1_done = IsTP1Done(g_pos.Ticket());
 
       bool is_held = IsHeldPosition(g_pos.Ticket(), g_pos.Comment());
       pos_json += StringFormat(
-         "{\"ticket\":%I64u,\"type\":\"%s\",\"volume\":%.2f,\"open_price\":%.2f,\"sl\":%.2f,\"tp\":%.2f,\"profit\":%.2f,\"be_applied\":%s,\"held\":%s,\"comment\":\"%s\"}",
+         "{\"ticket\":%I64u,\"type\":\"%s\",\"volume\":%.2f,\"open_price\":%.2f,\"sl\":%.2f,\"tp\":%.2f,\"profit\":%.2f,\"be_applied\":%s,\"tp1_done\":%s,\"held\":%s,\"comment\":\"%s\"}",
          g_pos.Ticket(), ptype, g_pos.Volume(), g_pos.PriceOpen(),
          g_pos.StopLoss(), g_pos.TakeProfit(), g_pos.Profit() + g_pos.Swap(),
          be_done ? "true" : "false",
+         tp1_done ? "true" : "false",
          is_held ? "true" : "false",
          JsonEscape(g_pos.Comment())
       );
