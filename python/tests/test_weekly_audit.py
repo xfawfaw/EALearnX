@@ -1,0 +1,126 @@
+"""Tests for scripts/weekly_audit.py."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sqlite3
+from pathlib import Path
+
+from scripts.weekly_audit import generate_weekly_report, summarize_trades
+
+
+def _ts(year: int, month: int, day: int, hour: int, minute: int = 0) -> int:
+    return int(dt.datetime(year, month, day, hour, minute, tzinfo=dt.timezone.utc).timestamp())
+
+
+def test_summarize_trades_metrics() -> None:
+    rows = [
+        {"last_profit": 200.0, "be_applied": 1},
+        {"last_profit": -100.0, "be_applied": 0},
+        {"last_profit": 300.0, "be_applied": 1},
+    ]
+    s = summarize_trades("Test", rows, r_multiples=[2.0, -1.0, 3.0])
+    assert s.count == 3
+    assert s.wins == 2
+    assert s.losses == 1
+    assert round(s.win_rate_pct, 1) == 66.7
+    assert s.net_pnl == 400.0
+    assert s.profit_factor == 5.0
+    assert s.max_dd_usc == 100.0
+    assert round(s.total_r, 2) == 4.00
+    assert s.be_count == 2
+
+
+def test_generate_weekly_report_separates_manual_and_buckets(tmp_path: Path) -> None:
+    db_path = tmp_path / "journal.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE signals (
+            signal_id TEXT PRIMARY KEY,
+            created_at INTEGER NOT NULL,
+            bias TEXT NOT NULL,
+            order_intent TEXT NOT NULL,
+            trade_allowed INTEGER NOT NULL,
+            confluence_score INTEGER NOT NULL,
+            confidence REAL NOT NULL,
+            sentiment_score REAL NOT NULL,
+            session_name TEXT NOT NULL,
+            limit_price REAL NOT NULL,
+            sl_price REAL NOT NULL,
+            tp_price REAL NOT NULL,
+            validation_note TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE trades (
+            ticket INTEGER PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            side TEXT NOT NULL,
+            volume REAL NOT NULL,
+            open_price REAL NOT NULL,
+            sl REAL NOT NULL,
+            tp REAL NOT NULL,
+            opened_at INTEGER NOT NULL,
+            be_applied INTEGER NOT NULL DEFAULT 0,
+            last_profit REAL NOT NULL DEFAULT 0.0,
+            closed_at INTEGER,
+            status TEXT NOT NULL DEFAULT 'OPEN',
+            signal_id TEXT NOT NULL DEFAULT '',
+            expected_price REAL NOT NULL DEFAULT 0.0
+        )
+        """
+    )
+    # Two allowed signals: B1 (gap=0.20) and B2 (gap=0.02)
+    conn.execute(
+        "INSERT INTO signals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("sig_b1", _ts(2026, 12, 7, 8, 0), "BULLISH", "MARKET_BUY", 1, 5, 0.55, 0.0, "LONDON_KILLZONE", 3700.0, 3690.0, 3725.0, "P(L)=0.55/P(S)=0.35 (th=0.42)"),
+    )
+    conn.execute(
+        "INSERT INTO signals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("sig_b2", _ts(2026, 12, 7, 15, 0), "BEARISH", "MARKET_SELL", 1, 5, 0.44, 0.0, "NY_OVERLAP_KILLZONE", 3710.0, 3720.0, 3685.0, "P(L)=0.42/P(S)=0.44 (th=0.42) | B2-Layer(TP1 1.25x)"),
+    )
+    conn.execute(
+        "INSERT INTO signals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("sig_blk", _ts(2026, 12, 7, 2, 0), "NEUTRAL", "NONE", 0, 0, 0.30, 0.0, "ASIAN_SESSION", 0.0, 0.0, 0.0, "Outside kill zone: Asian"),
+    )
+    # EA trades + 1 manual trade
+    conn.execute(
+        "INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (101, "XAUUSDc", "BUY", 0.50, 3700.0, 3700.3, 3725.0, _ts(2026, 12, 7, 8, 1), 1, 500.0, _ts(2026, 12, 7, 8, 30), "CLOSED", "sig_b1", 3700.0),
+    )
+    conn.execute(
+        "INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (102, "XAUUSDc", "SELL", 0.50, 3710.0, 3720.0, 3685.0, _ts(2026, 12, 7, 15, 1), 0, -500.0, _ts(2026, 12, 7, 15, 10), "CLOSED", "sig_b2", 3710.0),
+    )
+    conn.execute(
+        "INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (103, "XAUUSDc", "BUY", 0.50, 3715.0, 0.0, 0.0, _ts(2026, 12, 7, 16, 0), 0, -40.0, _ts(2026, 12, 7, 16, 0), "CLOSED", "", 0.0),
+    )
+    conn.commit()
+    conn.close()
+
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    (models_dir / "m5_intraday_metrics.json").write_text(
+        json.dumps({"verified_for_live": True, "oos_trades": 20, "oos_win_rate": 0.65, "oos_profit_factor": 2.1, "chosen_threshold": 0.42}),
+        encoding="utf-8",
+    )
+
+    report = generate_weekly_report(
+        db_path=db_path,
+        start_date=dt.date(2026, 12, 7),
+        end_date=dt.date(2026, 12, 12),
+        models_dir=models_dir,
+    )
+    assert "| This Week (All) | 3 (1/2) | 33.3% | -40.00 |" in report
+    assert "| This Week (EA-Only) | 2 (1/1) | 50.0% | +0.00 |" in report
+    assert "Excluded 1 manual/untagged trade(s): #103" in report
+    assert "| gap>=0.15 |" in report
+    assert "| gap<0.06 |" in report
+    assert "| B1 |" in report
+    assert "| B2 |" in report
+    assert "low sample <30" in report

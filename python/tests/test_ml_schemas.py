@@ -120,3 +120,13 @@ def test_dynamic_equity_lot_scaling(tmp_path) -> None:
 
     s_disabled = Settings(_env_file=None, ml_models_dir=tmp_path / "models", ml_lot_scale_base_equity=0.0)
     assert s_disabled.compute_equity_lot_multiplier(9000.0) == 1.0
+
+
+def test_estimate_scaled_lot_wide_sl_risk_cap(tmp_path) -> None:
+    s = Settings(_env_file=None, ml_models_dir=tmp_path / "models")
+    assert s.ml_max_risk_per_trade_pct == 9.0
+    # Equity 5000 USC, 9% = 450 USC max risk; SL=$15 -> 450/(15*100) = 0.30 lot (caps 0.56)
+    assert s.estimate_scaled_lot(1.0, 5000.0, sl_dist_usd=15.0) == (0.30, 1.0)
+    # Normal SL=$8.50 -> 450/(8.5*100) = 0.529 -> caps 0.56 to 0.53; SL=$7.50 -> 0.60 > 0.56 so stays 0.56
+    assert s.estimate_scaled_lot(1.0, 5000.0, sl_dist_usd=8.5) == (0.53, 1.0)
+    assert s.estimate_scaled_lot(1.0, 5000.0, sl_dist_usd=7.5) == (0.56, 1.0)

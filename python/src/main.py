@@ -23,7 +23,7 @@ def _configure_logging() -> None:
 
     formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     file_handler = RotatingFileHandler(
-        log_file, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        log_file, maxBytes=2 * 1024 * 1024, backupCount=5, encoding="utf-8"
     )
     file_handler.setFormatter(formatter)
 
@@ -35,6 +35,16 @@ def _configure_logging() -> None:
         stream_handler = logging.StreamHandler(sys.stdout)
         stream_handler.setFormatter(formatter)
         root.addHandler(stream_handler)
+
+    for noisy in ("apscheduler", "httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+def sync_initial_ea_mode(bridge: Mt5Bridge, controller: TelegramController) -> str:
+    """Sync MT5 EA pause/resume state from restored controller runtime mode."""
+    action = "PAUSE" if controller.runtime.mode == "pause" else "RESUME"
+    bridge.send_command(action)
+    return action
 
 
 logger = logging.getLogger("ea_learningx")
@@ -51,24 +61,11 @@ def main() -> None:
 
     bridge = Mt5Bridge(settings.bridge_dir)
     bridge.ensure_dir()
-    if settings.default_execution_mode == "pause":
-        bridge.send_command("PAUSE")
-    else:
-        bridge.send_command("RESUME")
 
     journal = TradeJournal(settings.journal_db_path)
 
     logger.info("MT5 Common Files bridge directory: %s", settings.bridge_dir)
     logger.info("Journal DB: %s", settings.journal_db_path)
-    logger.info(
-        "Model: %s | Mode: %s | Interval=%dm | KillZone=%s | MinConfluence=%d/5 | MinRR=1:%.1f",
-        settings.gemini_model,
-        settings.default_execution_mode,
-        settings.analysis_interval_minutes,
-        settings.require_killzone,
-        settings.min_confluence_score,
-        settings.min_rr_ratio,
-    )
 
     feeds = MarketDataFeeds(
         finnhub_api_key=settings.finnhub_api_key,
@@ -98,6 +95,17 @@ def main() -> None:
         analyst=analyst,
         journal=journal,
         ml_runner=ml_runner,
+    )
+    sync_initial_ea_mode(bridge, controller)
+    logger.info(
+        "Model: %s | Mode: %s | Strategy=%s | Interval=%dm | KillZone=%s | MinConfluence=%d/5 | MinRR=1:%.1f",
+        settings.gemini_model,
+        controller.runtime.mode,
+        controller.runtime.strategy_mode,
+        settings.analysis_interval_minutes,
+        settings.require_killzone,
+        settings.min_confluence_score,
+        settings.min_rr_ratio,
     )
 
     app = controller.build_application()

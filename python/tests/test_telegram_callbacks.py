@@ -726,6 +726,81 @@ def test_mode_auto_persists_across_restart_even_when_default_is_pause(tmp_path) 
     assert ctrl_restarted.runtime.mode == "auto"
 
 
+def test_sync_initial_ea_mode_respects_persisted_auto(tmp_path) -> None:
+    from python.src.main import sync_initial_ea_mode
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        journal_db_path=tmp_path / "journal.db",
+        runtime_state_path=tmp_path / "runtime_state.json",
+        calendar_cache_path=tmp_path / "calendar_cache.json",
+        default_execution_mode="pause",
+    )
+    settings.runtime_state_path.parent.mkdir(parents=True, exist_ok=True)
+    settings.runtime_state_path.write_text('{"mode": "auto", "strategy_mode": "M5_INTRADAY"}', encoding="utf-8")
+
+    bridge = Mt5Bridge(settings.bridge_dir)
+    bridge.ensure_dir()
+    ml_runner = SimpleNamespace(is_mode_verified=lambda mode: True)
+    ctrl = TelegramController(
+        settings=settings,
+        bridge=bridge,
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=TradeJournal(settings.journal_db_path),
+        ml_runner=ml_runner,  # type: ignore[arg-type]
+    )
+
+    action = sync_initial_ea_mode(bridge, ctrl)
+    assert action == "RESUME"
+    cmd = bridge.read_latest_command() if hasattr(bridge, "read_latest_command") else None
+    if cmd is not None:
+        assert cmd.action == "RESUME"
+    else:
+        raw_cmd = (settings.bridge_dir / "ea_command.json").read_text(encoding="utf-8")
+        assert '"action": "RESUME"' in raw_cmd
+
+    ctrl.runtime.mode = "pause"
+    assert sync_initial_ea_mode(bridge, ctrl) == "PAUSE"
+
+
+def test_configure_logging_mutes_noisy_pollers(monkeypatch, tmp_path) -> None:
+    import logging
+    from python.src import main as main_mod
+
+    monkeypatch.setattr(main_mod, "PROJECT_ROOT", tmp_path)
+    main_mod._configure_logging()
+    for name in ("apscheduler", "httpx", "httpcore"):
+        assert logging.getLogger(name).level == logging.WARNING
+
+
+def test_build_application_schedules_retrain_weekdays_only(tmp_path) -> None:
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        journal_db_path=tmp_path / "journal.db",
+        runtime_state_path=tmp_path / "runtime_state.json",
+        calendar_cache_path=tmp_path / "calendar_cache.json",
+        telegram_bot_token="123456:TESTTOKEN",
+    )
+    ctrl = TelegramController(
+        settings=settings,
+        bridge=Mt5Bridge(settings.bridge_dir),
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=TradeJournal(settings.journal_db_path),
+        ml_runner=SimpleNamespace(is_mode_verified=lambda mode: True),  # type: ignore[arg-type]
+    )
+    app = ctrl.build_application()
+    retrain_jobs = [j for j in app.job_queue.jobs() if j.name == "scheduled_ml_retrain_job"]
+    assert len(retrain_jobs) == 1
+    # In APScheduler CronTrigger, days=(1,2,3,4,5) maps to mon,tue,wed,thu,fri
+    trigger_str = str(retrain_jobs[0].job.trigger)
+    assert "mon,tue,wed,thu,fri" in trigger_str
+
+
+
 
 
 

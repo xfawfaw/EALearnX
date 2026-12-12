@@ -79,6 +79,7 @@ class Settings(BaseSettings):
     ml_lot_scale_min_mult: float = Field(default=0.50, gt=0.0)
     ml_lot_scale_max_mult: float = Field(default=1.50, gt=0.0)
     ml_lot_hard_cap: float = Field(default=0.84, gt=0.0)
+    ml_max_risk_per_trade_pct: float = Field(default=9.0, ge=0.0, le=25.0)
     ml_smc_gate_enabled: bool = True
     ml_htf_ema_veto: bool = Field(default=False)
     ml_killzone_threshold_floor: float = Field(default=0.41, ge=0.0, le=0.95)
@@ -156,12 +157,26 @@ class Settings(BaseSettings):
         high = max(low, self.ml_lot_scale_max_mult)
         return max(low, min(high, float(equity) / self.ml_lot_scale_base_equity))
 
-    def estimate_scaled_lot(self, lot_scale: float, equity: float | None = None) -> tuple[float, float]:
+    def estimate_scaled_lot(
+        self,
+        lot_scale: float,
+        equity: float | None = None,
+        sl_dist_usd: float | None = None,
+    ) -> tuple[float, float]:
         """Return (estimated_lot, equity_multiplier) matching MQL5 CalculateLotSize."""
         mult = self.compute_equity_lot_multiplier(equity)
         clamped = max(0.0, min(1.0, float(lot_scale)))
         base = self.ml_cent_lot_min + clamped * max(0.0, self.ml_cent_lot_max - self.ml_cent_lot_min)
         est = round(min(self.ml_lot_hard_cap, max(0.02, base * mult)), 2)
+        if (
+            sl_dist_usd is not None
+            and sl_dist_usd > 0.0
+            and equity is not None
+            and equity > 0.0
+            and self.ml_max_risk_per_trade_pct > 0.0
+        ):
+            risk_cap_lot = (float(equity) * (self.ml_max_risk_per_trade_pct / 100.0)) / (float(sl_dist_usd) * 100.0)
+            est = round(min(est, max(0.02, risk_cap_lot)), 2)
         return est, mult
 
     @property

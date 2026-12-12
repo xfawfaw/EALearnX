@@ -34,6 +34,8 @@ input double        InpMaxLotSize         = 0.84;             // Hard max lot ca
 input double        InpMaxSpreadUSD       = 0.60;             // Max allowed spread in USD (e.g. 0.60 = 60 cents)
 input double        InpMaxDailyLossPct    = 15.0;             // Daily max REALIZED balance loss halt (% of day start)
 input double        InpEmergencyFloatLossPct = 20.0;          // Emergency FLOATING equity loss halt (% of day start; 0=off)
+input double        InpMaxRiskPerTradePct = 9.0;              // Hard max risk per trade (% equity, 0=off; caps wide-SL tail)
+input double        InpPeakGivebackHaltPct = 15.0;            // Intraday realized peak-balance trailing halt (% drop from day peak; 0=off)
 input int           InpMaxOpenPositions   = 4;                // Max concurrent unheld BE-locked pyramid positions (B2: up to 4)
 input int           InpMaxPendingOrders   = 2;                // Max concurrent pending orders (legacy AI limit mode)
 input bool          InpCloseOnOppositeBias= false;            // Close open trade if AI reverses strongly
@@ -72,7 +74,10 @@ long     g_blackout_until   = 0;
 
 int      g_last_day_of_year = -1;
 double   g_daily_start_eq   = 0.0;
+double   g_daily_peak_bal   = 0.0;
 bool     g_daily_halt       = false;
+double   g_last_cmd_hash    = 0.0;
+long     g_last_cmd_ts      = 0;
 datetime g_last_context_bar = 0;
 
 //+------------------------------------------------------------------+
@@ -104,14 +109,53 @@ void ConfigureFillingMode()
 //+------------------------------------------------------------------+
 //| Helper: Check/reset/persist daily equity baseline & halt state   |
 //+------------------------------------------------------------------+
-string DailyDoyKey()     { return "LX_DAY_DOY_"  + IntegerToString(InpMagicNumber); }
-string DailyStartEqKey() { return "LX_DAY_EQ_"   + IntegerToString(InpMagicNumber); }
-string DailyHaltKey()    { return "LX_DAY_HALT_" + IntegerToString(InpMagicNumber); }
+string DailyDoyKey()     { return "LX_DAY_DOY_"     + IntegerToString(InpMagicNumber); }
+string DailyStartEqKey() { return "LX_DAY_EQ_"      + IntegerToString(InpMagicNumber); }
+string DailyPeakBalKey() { return "LX_DAY_PEAK_"    + IntegerToString(InpMagicNumber); }
+string DailyHaltKey()    { return "LX_DAY_HALT_"    + IntegerToString(InpMagicNumber); }
+string PausedStateKey()  { return "LX_PAUSED_"      + IntegerToString(InpMagicNumber); }
+string LastCmdHashKey()  { return "LX_LASTCMD_H_"   + IntegerToString(InpMagicNumber); }
+string LastCmdTsKey()    { return "LX_LASTCMD_TS_"  + IntegerToString(InpMagicNumber); }
+
+double HashCommandId(const string s)
+  {
+   ulong h = (ulong)1469598103934665603;
+   int len = StringLen(s);
+   for(int i = 0; i < len; i++)
+     {
+      h ^= (ulong)StringGetCharacter(s, i);
+      h *= (ulong)1099511628211;
+     }
+   // Mask to 48 bits so conversion to IEEE-754 double (53-bit significand) is exact
+   h &= (ulong)0x0000FFFFFFFFFFFF;
+   if(h == 0) h = 1;
+   return (double)h;
+  }
+
+void SaveControlState()
+  {
+   GlobalVariableSet(PausedStateKey(), g_paused_by_user ? 1.0 : 0.0);
+   if(g_last_cmd_hash > 0.0)
+      GlobalVariableSet(LastCmdHashKey(), g_last_cmd_hash);
+   if(g_last_cmd_ts > 0)
+      GlobalVariableSet(LastCmdTsKey(), (double)g_last_cmd_ts);
+  }
+
+void LoadControlState()
+  {
+   if(GlobalVariableCheck(PausedStateKey()))
+      g_paused_by_user = (GlobalVariableGet(PausedStateKey()) >= 0.5);
+   if(GlobalVariableCheck(LastCmdHashKey()))
+      g_last_cmd_hash = GlobalVariableGet(LastCmdHashKey());
+   if(GlobalVariableCheck(LastCmdTsKey()))
+      g_last_cmd_ts = (long)MathRound(GlobalVariableGet(LastCmdTsKey()));
+  }
 
 void SaveDailyRiskState()
   {
    GlobalVariableSet(DailyDoyKey(), (double)g_last_day_of_year);
    GlobalVariableSet(DailyStartEqKey(), g_daily_start_eq);
+   GlobalVariableSet(DailyPeakBalKey(), g_daily_peak_bal);
    GlobalVariableSet(DailyHaltKey(), g_daily_halt ? 1.0 : 0.0);
   }
 
@@ -121,6 +165,8 @@ void LoadDailyRiskState()
       g_last_day_of_year = (int)MathRound(GlobalVariableGet(DailyDoyKey()));
    if(GlobalVariableCheck(DailyStartEqKey()))
       g_daily_start_eq = GlobalVariableGet(DailyStartEqKey());
+   if(GlobalVariableCheck(DailyPeakBalKey()))
+      g_daily_peak_bal = GlobalVariableGet(DailyPeakBalKey());
    if(GlobalVariableCheck(DailyHaltKey()))
       g_daily_halt = (GlobalVariableGet(DailyHaltKey()) >= 0.5);
   }
@@ -133,23 +179,39 @@ void UpdateDailyRiskState()
      {
       g_last_day_of_year = dt.day_of_year;
       g_daily_start_eq   = AccountInfoDouble(ACCOUNT_BALANCE);
+      g_daily_peak_bal   = g_daily_start_eq;
       g_daily_halt       = false;
+      SaveDailyRiskState();
+     }
+
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(g_daily_peak_bal <= 0.0)
+      g_daily_peak_bal = MathMax(g_daily_start_eq, bal);
+   if(bal > g_daily_peak_bal)
+     {
+      g_daily_peak_bal = bal;
       SaveDailyRiskState();
      }
 
    if(g_daily_start_eq > 0.0 && !g_daily_halt)
      {
-      double bal = AccountInfoDouble(ACCOUNT_BALANCE);
-      double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
       double realized_pct = ((bal - g_daily_start_eq) / g_daily_start_eq) * 100.0;
       double floating_pct = ((eq  - g_daily_start_eq) / g_daily_start_eq) * 100.0;
+      double peak_dd_pct  = (g_daily_peak_bal > g_daily_start_eq)
+                            ? (((bal - g_daily_peak_bal) / g_daily_peak_bal) * 100.0)
+                            : 0.0;
+      bool peak_giveback_hit = (InpPeakGivebackHaltPct > 0.0 &&
+                                g_daily_peak_bal > g_daily_start_eq &&
+                                peak_dd_pct <= -InpPeakGivebackHaltPct);
       if(realized_pct <= -InpMaxDailyLossPct ||
-         (InpEmergencyFloatLossPct > 0.0 && floating_pct <= -InpEmergencyFloatLossPct))
+         (InpEmergencyFloatLossPct > 0.0 && floating_pct <= -InpEmergencyFloatLossPct) ||
+         peak_giveback_hit)
         {
          g_daily_halt = true;
          SaveDailyRiskState();
-         PrintFormat("[EA-LearningX] DAILY LOSS HALT TRIPPED: bal=%.2f eq=%.2f start=%.2f (real=%.2f%% float=%.2f%%)",
-                     bal, eq, g_daily_start_eq, realized_pct, floating_pct);
+         PrintFormat("[EA-LearningX] DAILY LOSS HALT TRIPPED: bal=%.2f eq=%.2f start=%.2f peak_bal=%.2f (real=%.2f%% float=%.2f%% peak_dd=%.2f%%)",
+                     bal, eq, g_daily_start_eq, g_daily_peak_bal, realized_pct, floating_pct, peak_dd_pct);
         }
      }
   }
@@ -248,6 +310,28 @@ double GetEquityLotMultiplier()
 //+------------------------------------------------------------------+
 //| Helper: Deterministic lot sizing (confluence range or SL risk)   |
 //+------------------------------------------------------------------+
+double CalcLossPerLot(const double entry_price, const double sl_price, const ENUM_ORDER_TYPE order_type)
+  {
+   double sl_dist = MathAbs(entry_price - sl_price);
+   if(sl_dist <= _Point)
+      return 0.0;
+
+   ENUM_ORDER_TYPE calc_type = (order_type == ORDER_TYPE_SELL || order_type == ORDER_TYPE_SELL_LIMIT || order_type == ORDER_TYPE_SELL_STOP)
+                               ? ORDER_TYPE_SELL
+                               : ORDER_TYPE_BUY;
+   double profit_1_lot = 0.0;
+   if(OrderCalcProfit(calc_type, _Symbol, 1.0, entry_price, sl_price, profit_1_lot) && profit_1_lot != 0.0)
+      return MathAbs(profit_1_lot);
+
+   double tick_size  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tick_value = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   if(tick_value <= 0.0)
+      tick_value = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   if(tick_size <= 0.0 || tick_value <= 0.0)
+      return 0.0;
+   return (sl_dist / tick_size) * tick_value;
+  }
+
 double CalculateLotSize(const double entry_price, const double sl_price, const ENUM_ORDER_TYPE order_type, const double lot_scale = -1.0)
   {
    if(InpLotMode == LOT_FIXED && InpFixedLot > 0.0)
@@ -261,6 +345,23 @@ double CalculateLotSize(const double entry_price, const double sl_price, const E
       double range_max     = MathMax(range_min, (InpBaseLotMax > 0.0) ? InpBaseLotMax : InpMaxLotSize);
       double eq_mult       = GetEquityLotMultiplier();
       double scaled_lots   = (range_min + clamped_scale * (range_max - range_min)) * eq_mult;
+      if(InpMaxRiskPerTradePct > 0.0 && sl_price > 0.0 && MathAbs(entry_price - sl_price) > _Point)
+        {
+         double cap_loss_per_lot = CalcLossPerLot(entry_price, sl_price, order_type);
+         double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+         if(eq <= 0.0) eq = AccountInfoDouble(ACCOUNT_BALANCE);
+         if(cap_loss_per_lot > 0.0 && eq > 0.0)
+           {
+            double max_risk_money = eq * (InpMaxRiskPerTradePct / 100.0);
+            double risk_cap_lots  = max_risk_money / cap_loss_per_lot;
+            if(scaled_lots > risk_cap_lots)
+              {
+               PrintFormat("[EA-LearningX] Risk cap applied: raw=%.2f -> cap=%.2f (SL=%.2f, maxRisk=%.1f%%)",
+                           scaled_lots, risk_cap_lots, MathAbs(entry_price - sl_price), InpMaxRiskPerTradePct);
+               scaled_lots = risk_cap_lots;
+              }
+           }
+        }
       if(InpUsePartialTP)
          scaled_lots = MathMax(0.02, scaled_lots);
       return ClampLotWithMargin(scaled_lots, entry_price, order_type, true);
@@ -273,36 +374,13 @@ double CalculateLotSize(const double entry_price, const double sl_price, const E
       return 0.0;
      }
 
-   ENUM_ORDER_TYPE calc_type = (order_type == ORDER_TYPE_SELL || order_type == ORDER_TYPE_SELL_LIMIT || order_type == ORDER_TYPE_SELL_STOP)
-                               ? ORDER_TYPE_SELL
-                               : ORDER_TYPE_BUY;
-   double loss_per_lot = 0.0;
-   double profit_1_lot = 0.0;
-   if(OrderCalcProfit(calc_type, _Symbol, 1.0, entry_price, sl_price, profit_1_lot) && profit_1_lot != 0.0)
-     {
-      loss_per_lot = MathAbs(profit_1_lot);
-     }
-   else
-     {
-      double tick_size  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-      double tick_value = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
-      if(tick_value <= 0.0)
-         tick_value = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
-      if(tick_size <= 0.0 || tick_value <= 0.0)
-        {
-         double fb_min = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-         if(fb_min <= 0.0) fb_min = 0.01;
-         PrintFormat("[EA-LearningX] Tick value syncing (tick_size=%.5f tick_val=%.5f); falling back to min_lot=%.2f",
-                     tick_size, tick_value, fb_min);
-         return ClampLotWithMargin(fb_min, entry_price, order_type);
-        }
-      loss_per_lot = (sl_dist / tick_size) * tick_value;
-     }
-
+   double loss_per_lot = CalcLossPerLot(entry_price, sl_price, order_type);
    if(loss_per_lot <= 0.0)
      {
-      PrintFormat("[EA-LearningX] Lot=0: loss_per_lot=%.4f", loss_per_lot);
-      return 0.0;
+      double fb_min = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+      if(fb_min <= 0.0) fb_min = 0.01;
+      PrintFormat("[EA-LearningX] Tick value syncing; falling back to min_lot=%.2f", fb_min);
+      return ClampLotWithMargin(fb_min, entry_price, order_type);
      }
 
    double equity     = AccountInfoDouble(ACCOUNT_EQUITY);
@@ -807,8 +885,15 @@ void ProcessCommands()
       return;
 
    string cmd_id, action;
-   if(!JsonGetString(json, "command_id", cmd_id) || cmd_id == "" || cmd_id == g_last_command_id)
+   if(!JsonGetString(json, "command_id", cmd_id) || cmd_id == "")
       return;
+
+   double cmd_hash = HashCommandId(cmd_id);
+   if(cmd_id == g_last_command_id || (g_last_cmd_hash > 0.0 && cmd_hash == g_last_cmd_hash))
+     {
+      g_last_command_id = cmd_id;
+      return;
+     }
 
    JsonGetString(json, "action", action, "");
    long issued_at = 0;
@@ -816,14 +901,30 @@ void ProcessCommands()
    JsonGetLong(json, "issued_at_unix", issued_at, 0);
    JsonGetLong(json, "ticket", cmd_ticket, 0);
 
+   if(issued_at > 0 && g_last_cmd_ts > 0 && issued_at < g_last_cmd_ts)
+     {
+      g_last_command_id = cmd_id;
+      g_last_cmd_hash   = cmd_hash;
+      SaveControlState();
+      return;
+     }
+
    // Ignore stale commands older than 5 minutes
    if(issued_at > 0 && (long)TimeGMT() - issued_at > 300)
      {
       g_last_command_id = cmd_id;
+      g_last_cmd_hash   = cmd_hash;
+      if(issued_at > g_last_cmd_ts)
+         g_last_cmd_ts = issued_at;
+      SaveControlState();
       return;
      }
 
    g_last_command_id = cmd_id;
+   g_last_cmd_hash   = cmd_hash;
+   if(issued_at > g_last_cmd_ts)
+      g_last_cmd_ts = issued_at;
+   SaveControlState();
    PrintFormat("[EA-LearningX] Executing remote command: %s (id=%s, ticket=%I64d)", action, cmd_id, cmd_ticket);
 
    if(action == "CLOSE_ALL")
@@ -833,13 +934,20 @@ void ProcessCommands()
    else if(action == "MOVE_BE_NOW")
       ForceBreakEvenNow();
    else if(action == "PAUSE")
+     {
       g_paused_by_user = true;
+      SaveControlState();
+     }
    else if(action == "RESUME")
+     {
       g_paused_by_user = false;
+      SaveControlState();
+     }
    else if(action == "UNLOCK_HALT")
      {
       g_daily_halt = false;
       g_daily_start_eq = AccountInfoDouble(ACCOUNT_EQUITY);
+      g_daily_peak_bal = AccountInfoDouble(ACCOUNT_BALANCE);
       SaveDailyRiskState();
       Print("[EA-LearningX] Daily loss halt explicitly unlocked via Telegram.");
      }
@@ -1425,6 +1533,7 @@ int OnInit()
    g_trade.SetDeviationInPoints(30);
    ConfigureFillingMode();
 
+   LoadControlState();
    LoadDailyRiskState();
    UpdateDailyRiskState();
    ExportMarketContext(true);
