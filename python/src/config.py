@@ -94,6 +94,13 @@ class Settings(BaseSettings):
     news_max_risk_pct: float = Field(default=6.0, gt=0.0, le=10.0)
     news_lead_brief_minutes: int = Field(default=35, ge=5, le=120)
 
+    # Weekly Profit Milestone & Daily Drawdown Alerts
+    weekly_profit_target_mult: float = Field(default=2.0, ge=1.1, le=20.0)
+    daily_drawdown_warn_pcts: Annotated[list[float], NoDecode] = Field(
+        default_factory=lambda: [5.0, 10.0]
+    )
+    daily_peak_giveback_warn_pct: float = Field(default=10.0, ge=0.0, le=50.0)
+
     # Journal DB & Persistent Runtime Caches
     journal_db_path: Path = Field(default=PROJECT_ROOT / "data" / "journal.db")
     runtime_state_path: Path = Field(default=PROJECT_ROOT / "data" / "runtime_state.json")
@@ -125,6 +132,22 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [part.strip() for part in value.split(",") if part.strip()]
         raise ValueError("Invalid GEMINI_FALLBACK_MODELS format")
+
+    @field_validator("daily_drawdown_warn_pcts", mode="before")
+    @classmethod
+    def _parse_dd_warn_pcts(cls, value: object) -> list[float]:
+        if value is None or value == "":
+            return [5.0, 10.0]
+        if isinstance(value, (int, float)):
+            vals = [float(value)]
+        elif isinstance(value, list):
+            vals = [float(v) for v in value]
+        elif isinstance(value, str):
+            vals = [float(part.strip()) for part in value.split(",") if part.strip()]
+        else:
+            raise ValueError("Invalid DAILY_DRAWDOWN_WARN_PCTS format")
+        cleaned = sorted({v for v in vals if v > 0.0})
+        return cleaned or [5.0, 10.0]
 
     @field_validator("mt5_common_files_dir", mode="before")
     @classmethod

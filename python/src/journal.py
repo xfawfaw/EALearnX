@@ -326,6 +326,15 @@ class TradeJournal:
             avg_slippage_usd=round(float(avg_slip), 2),
         )
 
+    def get_closed_pnl_since(self, since_unix: int) -> float:
+        """Return sum of closed trade PnL opened on or after since_unix (UTC)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(last_profit), 0.0) FROM trades WHERE status = 'CLOSED' AND opened_at >= ?",
+                (int(since_unix),),
+            ).fetchone()
+            return float(row[0]) if row and row[0] is not None else 0.0
+
     def format_learning_context(self, limit_trades: int = 8, limit_signals: int = 5) -> str:
         """Build a compact self-learning feedback block from past closed trades and setups."""
         stats = self.get_stats()

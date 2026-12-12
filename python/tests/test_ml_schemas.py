@@ -130,3 +130,17 @@ def test_estimate_scaled_lot_wide_sl_risk_cap(tmp_path) -> None:
     # Normal SL=$8.50 -> 450/(8.5*100) = 0.529 -> caps 0.56 to 0.53; SL=$7.50 -> 0.60 > 0.56 so stays 0.56
     assert s.estimate_scaled_lot(1.0, 5000.0, sl_dist_usd=8.5) == (0.53, 1.0)
     assert s.estimate_scaled_lot(1.0, 5000.0, sl_dist_usd=7.5) == (0.56, 1.0)
+
+
+def test_alert_settings_defaults_and_csv_parsing(tmp_path) -> None:
+    s = Settings(_env_file=None, ml_models_dir=tmp_path / "models")
+    assert s.weekly_profit_target_mult == 2.0
+    assert s.daily_drawdown_warn_pcts == [5.0, 10.0]
+    assert s.daily_peak_giveback_warn_pct == 10.0
+
+    s_custom = Settings(
+        _env_file=None,
+        ml_models_dir=tmp_path / "models",
+        daily_drawdown_warn_pcts="12, 4, 8, 8",
+    )
+    assert s_custom.daily_drawdown_warn_pcts == [4.0, 8.0, 12.0]

@@ -800,6 +800,179 @@ def test_build_application_schedules_retrain_weekdays_only(tmp_path) -> None:
     assert "mon,tue,wed,thu,fri" in trigger_str
 
 
+def _make_ea_state(
+    ts: int,
+    balance: float,
+    equity: float,
+    daily_pnl_usd: float = 0.0,
+    daily_halt: bool = False,
+):
+    from python.src.schemas import EaState
+
+    return EaState(
+        updated_at_unix=ts,
+        symbol="XAUUSDc",
+        digits=3,
+        bid=3700.0,
+        ask=3700.2,
+        spread_usd=0.20,
+        currency="USC",
+        balance=balance,
+        equity=equity,
+        free_margin=equity,
+        daily_pnl_usd=daily_pnl_usd,
+        paused=False,
+        daily_halt=daily_halt,
+        hmr_blackout=False,
+    )
+
+
+def test_weekly_2x_profit_reminder_fires_once_and_persists_across_restart(tmp_path) -> None:
+    from datetime import datetime, timezone
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        journal_db_path=tmp_path / "journal.db",
+        runtime_state_path=tmp_path / "runtime_state.json",
+        calendar_cache_path=tmp_path / "calendar_cache.json",
+        telegram_allowed_user_ids=[12345],
+    )
+    bridge = Mt5Bridge(settings.bridge_dir)
+    journal = TradeJournal(settings.journal_db_path)
+    ml_runner = SimpleNamespace(is_mode_verified=lambda mode: True)
+
+    sent: list[str] = []
+
+    async def fake_broadcast(ctx, text, reply_markup=None):  # noqa: ARG001
+        sent.append(text)
+
+    ctrl = TelegramController(
+        settings=settings,
+        bridge=bridge,
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=journal,
+        ml_runner=ml_runner,  # type: ignore[arg-type]
+    )
+    ctrl._broadcast = fake_broadcast  # type: ignore[method-assign]
+
+    mon_utc = datetime(2026, 12, 7, 8, 0, tzinfo=timezone.utc)
+    st_start = _make_ea_state(int(mon_utc.timestamp()), balance=4000.0, equity=4000.0)
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), st_start, now_utc=mon_utc))
+    assert len(sent) == 0
+    assert ctrl.runtime.weekly_start_balance == 4000.0
+
+    # Hit 2.025x on Friday -> fires once
+    fri_utc = datetime(2026, 12, 11, 15, 0, tzinfo=timezone.utc)
+    st_2x = _make_ea_state(int(fri_utc.timestamp()), balance=8100.0, equity=8100.0)
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), st_2x, now_utc=fri_utc))
+    assert len(sent) == 1
+    assert "WEEKLY 2x TARGET HIT" in sent[0]
+    assert "more than enough" in sent[0]
+
+    # Repeat poll in same week -> no duplicate
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), st_2x, now_utc=fri_utc))
+    assert len(sent) == 1
+
+    # Restart -> still no duplicate in same ISO week
+    ctrl_restarted = TelegramController(
+        settings=settings,
+        bridge=bridge,
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=journal,
+        ml_runner=ml_runner,  # type: ignore[arg-type]
+    )
+    ctrl_restarted._broadcast = fake_broadcast  # type: ignore[method-assign]
+    asyncio.run(ctrl_restarted._check_profit_and_drawdown_alerts(SimpleNamespace(), st_2x, now_utc=fri_utc))
+    assert len(sent) == 1
+
+    # Next ISO week Monday -> re-anchors to 8100, does NOT alert at 8500, DOES alert at 16200
+    next_mon = datetime(2026, 12, 14, 8, 0, tzinfo=timezone.utc)
+    st_next_w = _make_ea_state(int(next_mon.timestamp()), balance=8500.0, equity=8500.0)
+    asyncio.run(ctrl_restarted._check_profit_and_drawdown_alerts(SimpleNamespace(), st_next_w, now_utc=next_mon))
+    assert len(sent) == 1
+    assert ctrl_restarted.runtime.weekly_start_balance == 8500.0
+
+    st_next_2x = _make_ea_state(int(next_mon.timestamp()) + 3600, balance=17000.0, equity=17000.0)
+    asyncio.run(ctrl_restarted._check_profit_and_drawdown_alerts(SimpleNamespace(), st_next_2x, now_utc=next_mon))
+    assert len(sent) == 2
+
+
+def test_daily_drawdown_tiers_peak_giveback_and_halt_alerts(tmp_path) -> None:
+    from datetime import datetime, timezone
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        journal_db_path=tmp_path / "journal.db",
+        runtime_state_path=tmp_path / "runtime_state.json",
+        calendar_cache_path=tmp_path / "calendar_cache.json",
+        telegram_allowed_user_ids=[12345],
+    )
+    ctrl = TelegramController(
+        settings=settings,
+        bridge=Mt5Bridge(settings.bridge_dir),
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=TradeJournal(settings.journal_db_path),
+        ml_runner=SimpleNamespace(is_mode_verified=lambda mode: True),  # type: ignore[arg-type]
+    )
+    sent: list[str] = []
+
+    async def fake_broadcast(ctx, text, reply_markup=None):  # noqa: ARG001
+        sent.append(text)
+
+    ctrl._broadcast = fake_broadcast  # type: ignore[method-assign]
+
+    day1 = datetime(2026, 12, 14, 9, 0, tzinfo=timezone.utc)
+    # Day start 5000 -> drop -6% (-300)
+    st_dd5 = _make_ea_state(int(day1.timestamp()), balance=5000.0, equity=4700.0, daily_pnl_usd=-300.0)
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), st_dd5, now_utc=day1))
+    assert len(sent) == 1
+    assert "DAILY DRAWDOWN -6.0%" in sent[0]
+    assert "Tier -5%" in sent[0]
+
+    # Repeat -6% -> no duplicate
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), st_dd5, now_utc=day1))
+    assert len(sent) == 1
+
+    # Drop -11% (-550) -> fires Tier -10%
+    st_dd10 = _make_ea_state(int(day1.timestamp()) + 60, balance=5000.0, equity=4450.0, daily_pnl_usd=-550.0)
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), st_dd10, now_utc=day1))
+    assert len(sent) == 2
+    assert "Tier -10%" in sent[1]
+
+    # Halt tripped -> fires once
+    st_halt = _make_ea_state(int(day1.timestamp()) + 120, balance=4250.0, equity=4250.0, daily_pnl_usd=-750.0, daily_halt=True)
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), st_halt, now_utc=day1))
+    assert len(sent) == 3
+    assert "DAILY DRAWDOWN HALT TRIGGERED" in sent[2]
+
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), st_halt, now_utc=day1))
+    assert len(sent) == 3
+
+    # Day 2: jump directly to -12% -> single alert for highest crossed tier (-10%)
+    day2 = datetime(2026, 12, 15, 9, 0, tzinfo=timezone.utc)
+    st_jump = _make_ea_state(int(day2.timestamp()), balance=5000.0, equity=4400.0, daily_pnl_usd=-600.0)
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), st_jump, now_utc=day2))
+    assert len(sent) == 4
+    assert "Tier -10%" in sent[3]
+
+    # Day 3: rally realized balance to 8000 (peak), then drop to 7100 (-11.25% from peak) -> peak giveback warn
+    day3 = datetime(2026, 12, 16, 9, 0, tzinfo=timezone.utc)
+    st_d3_start = _make_ea_state(int(day3.timestamp()), balance=5000.0, equity=5000.0, daily_pnl_usd=0.0)
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), st_d3_start, now_utc=day3))
+    st_d3_peak = _make_ea_state(int(day3.timestamp()) + 60, balance=8000.0, equity=8000.0, daily_pnl_usd=3000.0)
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), st_d3_peak, now_utc=day3))
+    assert len(sent) == 4
+    st_d3_giveback = _make_ea_state(int(day3.timestamp()) + 120, balance=7100.0, equity=7100.0, daily_pnl_usd=2100.0)
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), st_d3_giveback, now_utc=day3))
+    assert len(sent) == 5
+    assert "INTRADAY PROFIT GIVEBACK -11.2%" in sent[4]
+
+
+
 
 
 

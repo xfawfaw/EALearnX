@@ -11,7 +11,7 @@ import os
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, time as dt_time, timezone
+from datetime import datetime, time as dt_time, timedelta, timezone
 
 from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
@@ -72,6 +72,15 @@ class BotRuntimeState:
     startup_notified: bool = False
     notified_news_clusters: set[str] = field(default_factory=set)
     dispatched_news_setups: set[str] = field(default_factory=set)
+    weekly_anchor_key: str = ""
+    weekly_start_balance: float = 0.0
+    weekly_target_notified_key: str = ""
+    daily_anchor_date: str = ""
+    daily_start_balance: float = 0.0
+    daily_peak_balance: float = 0.0
+    daily_dd_notified_tiers: set[float] = field(default_factory=set)
+    daily_peak_warn_sent: bool = False
+    daily_halt_notified_date: str = ""
 
 
 class TelegramController:
@@ -126,6 +135,26 @@ class TelegramController:
                 self.settings.require_killzone = bool(raw["require_killzone"])
             if "trade_alerts_enabled" in raw:
                 self.runtime.trade_alerts_enabled = bool(raw["trade_alerts_enabled"])
+            if "weekly_anchor_key" in raw:
+                self.runtime.weekly_anchor_key = str(raw["weekly_anchor_key"])
+            if "weekly_start_balance" in raw:
+                self.runtime.weekly_start_balance = float(raw["weekly_start_balance"])
+            if "weekly_target_notified_key" in raw:
+                self.runtime.weekly_target_notified_key = str(raw["weekly_target_notified_key"])
+            if "daily_anchor_date" in raw:
+                self.runtime.daily_anchor_date = str(raw["daily_anchor_date"])
+            if "daily_start_balance" in raw:
+                self.runtime.daily_start_balance = float(raw["daily_start_balance"])
+            if "daily_peak_balance" in raw:
+                self.runtime.daily_peak_balance = float(raw["daily_peak_balance"])
+            if "daily_dd_notified_tiers" in raw:
+                self.runtime.daily_dd_notified_tiers = {
+                    float(x) for x in raw.get("daily_dd_notified_tiers", [])
+                }
+            if "daily_peak_warn_sent" in raw:
+                self.runtime.daily_peak_warn_sent = bool(raw["daily_peak_warn_sent"])
+            if "daily_halt_notified_date" in raw:
+                self.runtime.daily_halt_notified_date = str(raw["daily_halt_notified_date"])
         except Exception as exc:  # noqa: BLE001
             logger.debug("Ignoring corrupt runtime_state.json: %s", exc)
 
@@ -143,6 +172,15 @@ class TelegramController:
                         "strategy_mode": self.runtime.strategy_mode,
                         "require_killzone": self.settings.require_killzone,
                         "trade_alerts_enabled": self.runtime.trade_alerts_enabled,
+                        "weekly_anchor_key": self.runtime.weekly_anchor_key,
+                        "weekly_start_balance": self.runtime.weekly_start_balance,
+                        "weekly_target_notified_key": self.runtime.weekly_target_notified_key,
+                        "daily_anchor_date": self.runtime.daily_anchor_date,
+                        "daily_start_balance": self.runtime.daily_start_balance,
+                        "daily_peak_balance": self.runtime.daily_peak_balance,
+                        "daily_dd_notified_tiers": sorted(self.runtime.daily_dd_notified_tiers),
+                        "daily_peak_warn_sent": self.runtime.daily_peak_warn_sent,
+                        "daily_halt_notified_date": self.runtime.daily_halt_notified_date,
                     },
                     indent=2,
                 ),
@@ -1672,9 +1710,155 @@ class TelegramController:
                     f"@ <code>{o.price:.2f}</code> · <b>SL</b> <code>{o.sl:.2f}</code> · <b>TP</b> <code>{o.tp:.2f}</code>",
                 )
 
+        try:
+            await self._check_profit_and_drawdown_alerts(context, state)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Profit/drawdown alert check skipped: %s", exc)
+
         self.runtime.known_position_tickets = set(pos_map.keys())
         self.runtime.known_be_tickets = be_set
         self.runtime.known_pending_tickets = set(ord_map.keys())
+
+    async def _check_profit_and_drawdown_alerts(
+        self,
+        context: ContextTypes.DEFAULT_TYPE,
+        state: EaState,
+        now_utc: datetime | None = None,
+    ) -> None:
+        """Check weekly 2x profit flip milestone and daily minus/drawdown/halt alerts."""
+        now_dt = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        iso = now_dt.isocalendar()
+        cur_week_key = f"{iso.year}-W{iso.week:02d}"
+        cur_day_key = now_dt.strftime("%Y-%m-%d")
+        ccy = self._resolve_account_currency(state)
+        can_alert = self.runtime.trade_alerts_enabled and bool(self.settings.telegram_allowed_user_ids)
+        dirty = False
+
+        # A. Weekly anchor & 2x flip milestone (realized balance)
+        if state.balance > 0.0 and (
+            self.runtime.weekly_anchor_key != cur_week_key
+            or self.runtime.weekly_start_balance <= 0.0
+        ):
+            monday_dt = (now_dt - timedelta(days=now_dt.weekday())).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+            pnl_fn = getattr(self.journal, "get_closed_pnl_since", None)
+            closed_wk_pnl = float(pnl_fn(int(monday_dt.timestamp()))) if callable(pnl_fn) else 0.0
+            inferred = state.balance - closed_wk_pnl
+            self.runtime.weekly_anchor_key = cur_week_key
+            self.runtime.weekly_start_balance = round(inferred if inferred > 0.0 else state.balance, 2)
+            dirty = True
+
+        mult_target = float(self.settings.weekly_profit_target_mult)
+        if (
+            self.runtime.weekly_start_balance > 0.0
+            and state.balance >= self.runtime.weekly_start_balance * mult_target
+            and self.runtime.weekly_target_notified_key != cur_week_key
+        ):
+            self.runtime.weekly_target_notified_key = cur_week_key
+            dirty = True
+            if can_alert:
+                ratio = state.balance / self.runtime.weekly_start_balance
+                gain = state.balance - self.runtime.weekly_start_balance
+                gain_pct = (ratio - 1.0) * 100.0
+                start_txt = self._format_money(self.runtime.weekly_start_balance, ccy)
+                bal_txt = self._format_money(state.balance, ccy)
+                gain_txt = self._format_money(gain, ccy, signed=True)
+                eq_txt = self._format_money(state.equity, ccy)
+                await self._broadcast(
+                    context,
+                    f"<b>🏆 WEEKLY {mult_target:g}x TARGET HIT ({ratio:.2f}x)</b>\n"
+                    "──────────────────\n"
+                    f"<b>WEEK</b>   <code>{cur_week_key}</code>\n"
+                    f"<b>START</b>  <code>{start_txt}</code>  →  <b>BAL</b> <code>{bal_txt}</code>\n"
+                    f"<b>GAIN</b>   <code>{gain_txt} ({gain_pct:+.1f}%)</code>\n"
+                    f"<b>EQ</b>     <code>{eq_txt}</code>\n"
+                    "──────────────────\n"
+                    "<i>This week's EA performance is already more than enough — consider pausing the EA or locking/withdrawing profit to protect your 2x flip.</i>",
+                    reply_markup=self._build_menu_keyboard(),
+                )
+
+        # B. Daily anchor & minus/drawdown/giveback/halt checks
+        if self.runtime.daily_anchor_date != cur_day_key:
+            self.runtime.daily_anchor_date = cur_day_key
+            self.runtime.daily_start_balance = state.balance
+            self.runtime.daily_peak_balance = state.balance
+            self.runtime.daily_dd_notified_tiers = set()
+            self.runtime.daily_peak_warn_sent = False
+            self.runtime.daily_halt_notified_date = ""
+            dirty = True
+
+        if state.balance > self.runtime.daily_peak_balance:
+            self.runtime.daily_peak_balance = state.balance
+            dirty = True
+
+        # B1. Daily minus tiers (floating daily_pnl_usd < 0 vs day_start)
+        day_start = state.equity - state.daily_pnl_usd
+        if state.daily_pnl_usd < 0.0 and day_start > 0.0:
+            dd_pct = (abs(state.daily_pnl_usd) / day_start) * 100.0
+            crossed = [
+                t
+                for t in sorted(self.settings.daily_drawdown_warn_pcts)
+                if dd_pct >= t and t not in self.runtime.daily_dd_notified_tiers
+            ]
+            if crossed:
+                highest_tier = crossed[-1]
+                for t in self.settings.daily_drawdown_warn_pcts:
+                    if dd_pct >= t:
+                        self.runtime.daily_dd_notified_tiers.add(t)
+                dirty = True
+                if can_alert:
+                    await self._broadcast(
+                        context,
+                        f"⚠️ <b>DAILY DRAWDOWN -{dd_pct:.1f}%</b> (Alert Tier -{highest_tier:g}%)\n"
+                        "──────────────────\n"
+                        f"<b>DAY</b>    <code>{self._format_money(state.daily_pnl_usd, ccy, signed=True)}</code>\n"
+                        f"<b>EQ</b>     <code>{self._format_money(state.equity, ccy)}</code> · <b>BAL</b> <code>{self._format_money(state.balance, ccy)}</code>\n"
+                        f"<b>START</b>  <code>{self._format_money(day_start, ccy)}</code>",
+                        reply_markup=self._status_keyboard(state),
+                    )
+
+        # B2. Intraday profit-giveback warning (realized drop from intraday profit peak)
+        if (
+            self.settings.daily_peak_giveback_warn_pct > 0.0
+            and self.runtime.daily_peak_balance > self.runtime.daily_start_balance > 0.0
+            and not self.runtime.daily_peak_warn_sent
+        ):
+            peak_dd_pct = (
+                (self.runtime.daily_peak_balance - state.balance)
+                / self.runtime.daily_peak_balance
+            ) * 100.0
+            if peak_dd_pct >= self.settings.daily_peak_giveback_warn_pct:
+                self.runtime.daily_peak_warn_sent = True
+                dirty = True
+                if can_alert:
+                    await self._broadcast(
+                        context,
+                        f"⚠️ <b>INTRADAY PROFIT GIVEBACK -{peak_dd_pct:.1f}%</b>\n"
+                        "──────────────────\n"
+                        f"<b>PEAK</b>   <code>{self._format_money(self.runtime.daily_peak_balance, ccy)}</code> → <b>BAL</b> <code>{self._format_money(state.balance, ccy)}</code>\n"
+                        f"<b>EQ</b>     <code>{self._format_money(state.equity, ccy)}</code> · <b>DAY</b> <code>{self._format_money(state.daily_pnl_usd, ccy, signed=True)}</code>\n"
+                        "<i>Approaching the -15% EA intraday peak-giveback halt.</i>",
+                        reply_markup=self._status_keyboard(state),
+                    )
+
+        # B3. Daily halt tripped alert
+        if state.daily_halt and self.runtime.daily_halt_notified_date != cur_day_key:
+            self.runtime.daily_halt_notified_date = cur_day_key
+            dirty = True
+            if can_alert:
+                await self._broadcast(
+                    context,
+                    "🛑 <b>DAILY DRAWDOWN HALT TRIGGERED</b>\n"
+                    "──────────────────\n"
+                    f"<b>DAY</b>    <code>{self._format_money(state.daily_pnl_usd, ccy, signed=True)}</code>\n"
+                    f"<b>EQ</b>     <code>{self._format_money(state.equity, ccy)}</code> · <b>BAL</b> <code>{self._format_money(state.balance, ccy)}</code>\n"
+                    "<i>New entries locked until next UTC day (or use /unlock_halt).</i>",
+                    reply_markup=self._build_menu_keyboard(),
+                )
+
+        if dirty:
+            self._save_runtime_state()
 
     async def _error_handler(self, update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.error("Unhandled Telegram update error (update=%s): %s", update, context.error, exc_info=context.error)
