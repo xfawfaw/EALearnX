@@ -100,6 +100,8 @@ class Settings(BaseSettings):
         default_factory=lambda: [5.0, 10.0]
     )
     daily_peak_giveback_warn_pct: float = Field(default=10.0, ge=0.0, le=50.0)
+    weekly_audit_enabled: bool = True
+    weekly_audit_hour_utc: int = Field(default=2, ge=0, le=23)  # 02:00 UTC = 09:00 WIB Saturday
 
     # Journal DB & Persistent Runtime Caches
     journal_db_path: Path = Field(default=PROJECT_ROOT / "data" / "journal.db")

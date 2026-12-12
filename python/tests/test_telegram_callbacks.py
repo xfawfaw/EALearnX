@@ -972,6 +972,90 @@ def test_daily_drawdown_tiers_peak_giveback_and_halt_alerts(tmp_path) -> None:
     assert "INTRADAY PROFIT GIVEBACK -11.2%" in sent[4]
 
 
+def test_build_application_schedules_saturday_weekly_audit_job(tmp_path) -> None:
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        journal_db_path=tmp_path / "journal.db",
+        runtime_state_path=tmp_path / "runtime_state.json",
+        calendar_cache_path=tmp_path / "calendar_cache.json",
+        telegram_bot_token="123456:TESTTOKEN",
+    )
+    ctrl = TelegramController(
+        settings=settings,
+        bridge=Mt5Bridge(settings.bridge_dir),
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=TradeJournal(settings.journal_db_path),
+        ml_runner=SimpleNamespace(is_mode_verified=lambda mode: True),  # type: ignore[arg-type]
+    )
+    app = ctrl.build_application()
+    audit_jobs = [j for j in app.job_queue.jobs() if j.name == "scheduled_weekly_audit_job"]
+    assert len(audit_jobs) == 1
+    trigger_str = str(audit_jobs[0].job.trigger)
+    assert "day_of_week='sat'" in trigger_str
+    assert "hour='2'" in trigger_str
+
+
+def test_scheduled_weekly_audit_job_broadcasts_and_saves_markdown(tmp_path) -> None:
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        journal_db_path=tmp_path / "journal.db",
+        runtime_state_path=tmp_path / "runtime_state.json",
+        calendar_cache_path=tmp_path / "calendar_cache.json",
+        telegram_allowed_user_ids=[12345],
+    )
+    bridge = Mt5Bridge(settings.bridge_dir)
+    journal = TradeJournal(settings.journal_db_path)
+    ctrl = TelegramController(
+        settings=settings,
+        bridge=bridge,
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=journal,
+        ml_runner=SimpleNamespace(is_mode_verified=lambda mode: True),  # type: ignore[arg-type]
+    )
+    sent: list[str] = []
+
+    async def fake_broadcast(ctx, text, reply_markup=None):  # noqa: ARG001
+        sent.append(text)
+
+    ctrl._broadcast = fake_broadcast  # type: ignore[method-assign]
+    asyncio.run(ctrl.scheduled_weekly_audit_job(SimpleNamespace()))  # type: ignore[arg-type]
+    assert len(sent) == 1
+    assert "WEEKLY EA AUDIT" in sent[0]
+    saved_files = list((tmp_path / "weekly_audits").glob("audit_*.md"))
+    assert len(saved_files) == 1
+
+
+def test_cmd_audit_replies_with_scorecard(tmp_path) -> None:
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        journal_db_path=tmp_path / "journal.db",
+        runtime_state_path=tmp_path / "runtime_state.json",
+        calendar_cache_path=tmp_path / "calendar_cache.json",
+        telegram_allowed_user_ids=[12345],
+    )
+    ctrl = TelegramController(
+        settings=settings,
+        bridge=Mt5Bridge(settings.bridge_dir),
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=TradeJournal(settings.journal_db_path),
+        ml_runner=SimpleNamespace(is_mode_verified=lambda mode: True),  # type: ignore[arg-type]
+    )
+    reply_mock = AsyncMock()
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=12345),
+        message=SimpleNamespace(reply_text=reply_mock),
+    )
+    asyncio.run(ctrl.cmd_audit(update, SimpleNamespace()))  # type: ignore[arg-type]
+    reply_mock.assert_awaited_once()
+    assert "WEEKLY EA AUDIT" in reply_mock.call_args.args[0]
+
+
 
 
 

@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![MetaTrader 5](https://img.shields.io/badge/MQL5-Exness_MT5-1E88E5)](mql5/Experts/EA_LearningX_Gold.mq5)
 [![ML](https://img.shields.io/badge/ML-XGBoost_%2B_HMM-FF6F00)](python/src/ml_trainer.py)
-[![Tests](https://img.shields.io/badge/Pytest-87_Passing-2EA44F)](python/tests/)
+[![Tests](https://img.shields.io/badge/Pytest-91_Passing-2EA44F)](python/tests/)
 [![Platform](https://img.shields.io/badge/OS-Windows_PowerShell-0078D6?logo=windows&logoColor=white)](scripts/start_background.ps1)
 
 [Architecture](#architecture) · [Strategy A++](#strategy-a) · [News Module](#post-news-continuation-module) · [Kill-Zones](#kill-zones--sessions) · [Weekly Audit & Alerts](#weekly-audit--proactive-alerts) · [Quickstart](#quickstart) · [Silent Background Mode](#silent-background-mode) · [Reference](#interactive-reference)
@@ -90,11 +90,10 @@ Configured in [sessions.py](python/src/sessions.py) (`REQUIRE_KILLZONE=true`):
 
 - **Weekly `2x` Profit Flip Reminder:** Tracks realized `balance` against the UTC ISO-week Monday anchor (persisted in `data/runtime_state.json`). Fires **once per week** when `balance >= weekly_start_balance * 2.0` (`weekly_profit_target_mult = 2.0`), reminding you that the week's EA performance is already more than enough and offering menu controls to pause or protect profits.
 - **Daily Minus, Peak-Giveback & Halt Alerts:** Fires **once per tier per UTC day** on floating daily minus (`-5%` / `-10%` via `daily_drawdown_warn_pcts`), intraday realized profit-giveback (`-10%` from intraday peak via `daily_peak_giveback_warn_pct`), and `🛑` when the EA's daily halt trips.
-- **Weekly Performance Audit CLI ([weekly_audit.py](scripts/weekly_audit.py)):** Generates a standardized weekly scorecard (Net PnL, R-multiples, PF, Max DD, session/hour/B1-B2/prob-gap breakdowns, slippage, `30m` time-stop savings, signal blockers, manual trade exclusions, and ML/log health):
+- **Weekly Performance Audit CLI ([weekly_audit.py](scripts/weekly_audit.py)) & Saturday Telegram Delivery:** Automatically reconciles MT5 deals, archives the markdown report to `data/weekly_audits/`, and broadcasts a mobile HTML scorecard to Telegram every **Saturday at `09:00 WIB` (`02:00 UTC`)** (or anytime via `/audit`). Manual CLI:
   ```powershell
   .\.venv\Scripts\python.exe scripts\weekly_audit.py --save
   ```
-  *(Saves markdown reports to `data/weekly_audits/`.)*
 
 ---
 
@@ -165,6 +164,7 @@ With Exness MT5 open and logged in:
 | `◈ Status` (`/status`) | Live bid/ask, balance, equity, daily PnL, and open positions |
 | `◈ SMC Chart` (`/smc`) | Rendered chart card with H4/H1/M15 structure & OB/FVG/Liquidity zones |
 | `◈ Stats` (`/stats`) | Reconciles full MT5 deal history; shows WR%, PF, realized PnL, BUY/SELL split, slippage, closed/open count |
+| `/audit` | On-demand weekly EA scorecard (also sent automatically every Saturday `09:00 WIB` / `02:00 UTC`) |
 | `◈ News Plan` (`/news`) | Macro Battle Plan & post-HMR continuation setups (`Confirm-only`, `<= 6%` risk) |
 | `▸ Analyze Now` (`/analyze`) | Read-only Gemini macro/news + SMC briefing |
 | `◈ ML Models` / `↻ Retrain ML` | Inspect OOS metrics or trigger live walk-forward retraining |
@@ -188,6 +188,7 @@ With Exness MT5 open and logged in:
 | `ml_pre_be_timestop_minutes` / `InpPreBeTimeStopMin` | `30` min | [config.py](python/src/config.py) / [EA_LearningX_Gold.mq5](mql5/Experts/EA_LearningX_Gold.mq5) |
 | `InpMaxDailyLossPct` / `EmergencyFloat` / `PeakGiveback` | `15.0%` realized / `20.0%` floating / `15.0%` peak giveback | [EA_LearningX_Gold.mq5](mql5/Experts/EA_LearningX_Gold.mq5) |
 | `weekly_profit_target_mult` | `2.0x` | [config.py](python/src/config.py) |
+| `weekly_audit_enabled` / `weekly_audit_hour_utc` | `True` / `2` (`09:00 WIB` Sat) | [config.py](python/src/config.py) |
 | `daily_drawdown_warn_pcts` / `daily_peak_giveback_warn_pct` | `[5.0%, 10.0%]` / `10.0%` | [config.py](python/src/config.py) |
 | `news_trader_enabled` / `news_max_risk_pct` / `news_lead_brief_minutes` | `True` / `6.0%` / `35` min | [config.py](python/src/config.py) |
 | `ml_htf_ema_veto` | `False` | [config.py](python/src/config.py) |
@@ -217,6 +218,7 @@ EA-LearningX/
 │   │   ├── smc.py                      # H4/H1/M15 structure, OB/FVG/Sweeps & live H1 P/D
 │   │   ├── sessions.py                 # London/NY Kill-Zones, rollover & weekend blocks
 │   │   ├── journal.py                  # SQLite trade & signal persistence
+│   │   ├── weekly_audit.py             # Weekly scorecard & Markdown/HTML report engine
 │   │   ├── analyst.py                  # Read-only Gemini macro & news brief
 │   │   ├── chart_card.py               # Telegram chart image renderer
 │   │   ├── bridge.py                   # Atomic Common\Files JSON IPC
@@ -224,7 +226,7 @@ EA-LearningX/
 │   │   ├── news_trader.py              # T-35m Battle Plan & <=6% post-news continuation
 │   │   ├── schemas.py                  # Pydantic IPC & ML schemas
 │   │   └── telegram_bot.py             # Inline keyboard UI, alerts & commands
-│   └── tests/                          # 87 unit & integration tests
+│   └── tests/                          # 91 unit & integration tests
 ├── scripts/
 │   ├── compile_ea.ps1                  # MetaEditor64 compile & deploy to MT5 terminal
 │   ├── train_ml.py                     # CLI walk-forward trainer & OOS validator

@@ -23,11 +23,18 @@ from telegram.ext import (
     ContextTypes,
 )
 
+from pathlib import Path
+
 from .analyst import GoldAnalyst
 from .bridge import Mt5Bridge
 from .chart_card import render_analysis_chart
-from .config import Settings
+from .config import PROJECT_ROOT, Settings
 from .journal import TradeJournal
+from .weekly_audit import (
+    default_audit_window,
+    format_weekly_audit_html,
+    generate_weekly_report,
+)
 from .ml_engine import MlSignalRunner
 from .ml_trainer import load_bundle
 from .news_trader import (
@@ -867,6 +874,70 @@ class TelegramController:
             reply_markup=self._stats_keyboard(),
             parse_mode=ParseMode.HTML,
         )
+
+    def _build_weekly_audit_report(
+        self,
+        save_markdown: bool = False,
+        now_utc: datetime | None = None,
+    ) -> str:
+        ref_date = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
+        start_d, end_d = default_audit_window(ref_date)
+        bdir = getattr(self.bridge, "bridge_dir", None)
+        ea_state_path = (Path(bdir) / "ea_state.json") if bdir is not None else None
+        if ea_state_path is not None and not ea_state_path.exists():
+            ea_state_path = None
+        models_dir = getattr(self.settings, "ml_models_dir", None)
+        logs_dir = PROJECT_ROOT / "logs"
+
+        if save_markdown:
+            try:
+                md_text = generate_weekly_report(
+                    db_path=self.settings.journal_db_path,
+                    start_date=start_d,
+                    end_date=end_d,
+                    models_dir=models_dir,
+                    logs_dir=logs_dir,
+                    ea_state_path=ea_state_path,
+                )
+                out_dir = self.settings.journal_db_path.parent / "weekly_audits"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                out_file = out_dir / f"audit_{start_d.isoformat()}_to_{end_d.isoformat()}.md"
+                tmp = out_file.with_suffix(f".tmp.{os.getpid()}")
+                tmp.write_text(md_text, encoding="utf-8")
+                os.replace(tmp, out_file)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed saving weekly audit markdown: %s", exc)
+
+        return format_weekly_audit_html(
+            db_path=self.settings.journal_db_path,
+            start_date=start_d,
+            end_date=end_d,
+            currency=self.runtime.account_currency,
+            models_dir=models_dir,
+            logs_dir=logs_dir,
+            ea_state_path=ea_state_path,
+        )
+
+    async def cmd_audit(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_authorized(update):
+            await self._reject_unauthorized(update)
+            return
+        assert update.message is not None
+        await asyncio.to_thread(self._reconcile_journal_from_mt5)
+        msg = await asyncio.to_thread(self._build_weekly_audit_report, False)
+        await update.message.reply_text(
+            msg,
+            reply_markup=self._stats_keyboard(),
+            parse_mode=ParseMode.HTML,
+        )
+
+    async def scheduled_weekly_audit_job(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Broadcast Saturday morning weekly performance scorecard to Telegram and archive markdown."""
+        if not self.settings.weekly_audit_enabled or not self.settings.telegram_allowed_user_ids:
+            return
+        await asyncio.to_thread(self._reconcile_journal_from_mt5)
+        msg = await asyncio.to_thread(self._build_weekly_audit_report, True)
+        await self._broadcast(context, msg, reply_markup=self._build_menu_keyboard())
 
     async def _send_news_plan(self, chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> None:
         events = []
@@ -1883,6 +1954,7 @@ class TelegramController:
         app.add_handler(CommandHandler("status", self.cmd_status))
         app.add_handler(CommandHandler("smc", self.cmd_smc))
         app.add_handler(CommandHandler("stats", self.cmd_stats))
+        app.add_handler(CommandHandler("audit", self.cmd_audit))
         app.add_handler(CommandHandler("analyze", self.cmd_analyze))
         app.add_handler(CommandHandler("news", self.cmd_news))
         app.add_handler(CommandHandler("mode", self.cmd_mode))
@@ -1909,4 +1981,10 @@ class TelegramController:
                 time=dt_time(hour=self.settings.ml_retrain_hour_utc, minute=0, tzinfo=timezone.utc),
                 days=(1, 2, 3, 4, 5),
             )
+            if self.settings.weekly_audit_enabled:
+                app.job_queue.run_daily(
+                    self.scheduled_weekly_audit_job,
+                    time=dt_time(hour=self.settings.weekly_audit_hour_utc, minute=0, tzinfo=timezone.utc),
+                    days=(6,),
+                )
         return app

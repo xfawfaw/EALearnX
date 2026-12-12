@@ -124,3 +124,88 @@ def test_generate_weekly_report_separates_manual_and_buckets(tmp_path: Path) -> 
     assert "| B1 |" in report
     assert "| B2 |" in report
     assert "low sample <30" in report
+
+
+def test_format_weekly_audit_html_compact_and_accurate(tmp_path: Path) -> None:
+    from python.src.weekly_audit import format_weekly_audit_html
+
+    db_path = tmp_path / "journal.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE signals (
+            signal_id TEXT PRIMARY KEY,
+            created_at INTEGER NOT NULL,
+            bias TEXT NOT NULL,
+            order_intent TEXT NOT NULL,
+            trade_allowed INTEGER NOT NULL,
+            confluence_score INTEGER NOT NULL,
+            confidence REAL NOT NULL,
+            sentiment_score REAL NOT NULL,
+            session_name TEXT NOT NULL,
+            limit_price REAL NOT NULL,
+            sl_price REAL NOT NULL,
+            tp_price REAL NOT NULL,
+            validation_note TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE trades (
+            ticket INTEGER PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            side TEXT NOT NULL,
+            volume REAL NOT NULL,
+            open_price REAL NOT NULL,
+            sl REAL NOT NULL,
+            tp REAL NOT NULL,
+            opened_at INTEGER NOT NULL,
+            be_applied INTEGER NOT NULL DEFAULT 0,
+            last_profit REAL NOT NULL DEFAULT 0.0,
+            closed_at INTEGER,
+            status TEXT NOT NULL DEFAULT 'OPEN',
+            signal_id TEXT NOT NULL DEFAULT '',
+            expected_price REAL NOT NULL DEFAULT 0.0
+        )
+        """
+    )
+    # Empty week check
+    empty_html = format_weekly_audit_html(db_path=db_path, start_date=dt.date(2026, 12, 7), end_date=dt.date(2026, 12, 12))
+    assert "WEEKLY EA AUDIT" in empty_html
+    assert "No EA trades recorded this week." in empty_html
+
+    # Populated week
+    conn.execute(
+        "INSERT INTO signals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("sig_b1", _ts(2026, 12, 7, 8, 0), "BULLISH", "MARKET_BUY", 1, 5, 0.55, 0.0, "LONDON_KILLZONE", 3700.0, 3690.0, 3725.0, "P(L)=0.55/P(S)=0.35 (th=0.42)"),
+    )
+    conn.execute(
+        "INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (101, "XAUUSDc", "BUY", 0.50, 3700.0, 3700.3, 3725.0, _ts(2026, 12, 7, 8, 1), 1, 500.0, _ts(2026, 12, 7, 8, 30), "CLOSED", "sig_b1", 3700.0),
+    )
+    conn.execute(
+        "INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (102, "XAUUSDc", "BUY", 0.50, 3715.0, 0.0, 0.0, _ts(2026, 12, 7, 16, 0), 0, -25.0, _ts(2026, 12, 7, 16, 0), "CLOSED", "", 0.0),
+    )
+    conn.commit()
+    conn.close()
+
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    (models_dir / "m5_intraday_metrics.json").write_text(
+        json.dumps({"verified_for_live": True, "oos_trades": 23, "oos_win_rate": 0.69, "oos_profit_factor": 10.51, "chosen_threshold": 0.42}),
+        encoding="utf-8",
+    )
+
+    msg = format_weekly_audit_html(
+        db_path=db_path,
+        start_date=dt.date(2026, 12, 7),
+        end_date=dt.date(2026, 12, 12),
+        currency="USC",
+        models_dir=models_dir,
+    )
+    assert len(msg) < 4096
+    assert "+500.00 USC" in msg
+    assert "Excluded 1 manual trade(s)" in msg
+    assert "low-n" in msg
