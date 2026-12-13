@@ -472,3 +472,30 @@ def test_fit_calibrated_xgb_target_prior_rebalances_skewed_validation() -> None:
     assert p_bal > p_skew + 0.10
 
 
+def test_simulate_finalized_oos_components_matches_public_wrapper() -> None:
+    from python.src.ml_trainer import _simulate_finalized_oos_components, simulate_finalized_oos_backtest
+
+    n = 60
+    ts0 = 1796630400  # Monday UTC
+    df = pd.DataFrame({
+        "t": [ts0 + i * 300 for i in range(n)],
+        "o": np.full(n, 3700.0),
+        "h": np.full(n, 3705.0),
+        "l": np.full(n, 3695.0),
+        "c": np.full(n, 3702.0),
+        "atr_14": np.full(n, 6.0),
+    })
+    sl = slice(0, n)
+    pl = np.full(n, 0.55)
+    ps = np.full(n, 0.30)
+    kw = dict(m15_df=df, h1_df=None, smc_gate_enabled=False, require_killzone=False, min_sl_usd=0.0, max_sl_usd=20.0)
+    tr, w_cnt, gp, gl, net = _simulate_finalized_oos_components(df, sl, pl, ps, "M5_INTRADAY", 0.42, **kw)
+    tr2, wr2, pf2, net2 = simulate_finalized_oos_backtest(df, sl, pl, ps, "M5_INTRADAY", 0.42, **kw)
+    assert tr == tr2
+    assert np.isclose(net, net2, atol=1e-3)
+    if tr > 0:
+        assert np.isclose(w_cnt / tr, wr2, atol=1e-3)
+        exp_pf = (gp / gl) if gl > 0 else (99.0 if gp > 0 else 0.0)
+        assert np.isclose(exp_pf, pf2, atol=1e-3)
+
+

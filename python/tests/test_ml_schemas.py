@@ -73,8 +73,8 @@ def test_ml_models_and_settings_defaults(tmp_path):
     assert s.ml_spread_cost_usd == 0.30
     assert s.ml_min_profit_factor == 1.05
     assert s.ml_min_oos_trades == 12
-    assert s.ml_m15_bars == 6000
-    assert s.ml_m5_bars == 12000
+    assert s.ml_m15_bars == 12000
+    assert s.ml_m5_bars == 30000
     assert s.ml_poll_interval_seconds == 15
     assert s.ml_retrain_hour_utc == 22
     assert s.ml_min_sl_usd == 8.5
@@ -135,6 +135,7 @@ def test_estimate_scaled_lot_wide_sl_risk_cap(tmp_path) -> None:
 def test_alert_settings_defaults_and_csv_parsing(tmp_path) -> None:
     s = Settings(_env_file=None, ml_models_dir=tmp_path / "models")
     assert s.weekly_profit_target_mult == 2.0
+    assert s.weekly_auto_pause_at_2x is False
     assert s.daily_drawdown_warn_pcts == [5.0, 10.0]
     assert s.daily_peak_giveback_warn_pct == 10.0
 

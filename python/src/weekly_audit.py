@@ -528,6 +528,16 @@ def generate_weekly_report(
             f"OOS trades=`{m.get('oos_trades')}`{low_sample}, WR=`{float(m.get('oos_win_rate', 0))*100:.1f}%`, "
             f"PF=`{float(m.get('oos_profit_factor', 0)):.2f}`, th=`{m.get('chosen_threshold')}`"
         )
+    m5 = next((m for m in model_metrics if m.get("name") == "m5_intraday_metrics.json"), None)
+    if m5 is not None and week_ea_sum.count > 0:
+        oos_wr = float(m5.get("oos_win_rate", 0.0)) * 100.0
+        oos_pf = float(m5.get("oos_profit_factor", 0.0))
+        wr_delta = week_ea_sum.win_rate_pct - oos_wr
+        drift_flag = " ⚠️ Drift watch" if (week_ea_sum.count >= 15 and week_ea_sum.profit_factor < 1.15) else ""
+        lines.append(
+            f"- **Live vs OOS Drift (M5):** WR `{week_ea_sum.win_rate_pct:.1f}%` vs `{oos_wr:.1f}%` (`{wr_delta:+.1f}%`) | "
+            f"PF `{_fmt_pf(week_ea_sum.profit_factor)}` vs `{oos_pf:.2f}`{drift_flag}"
+        )
     if log_counts is not None and logs_dir is not None:
         lines.append(f"- **Python logs (`{logs_dir}`):** `{log_counts[0]}` ERRORs, `{log_counts[1]}` WARNINGs")
 
@@ -641,5 +651,12 @@ def format_weekly_audit_html(
         health_parts.append(f"Logs <code>{log_counts[0]}E/{log_counts[1]}W</code>")
     if health_parts:
         lines.extend(["──────────────────", f"<b>HEALTH</b>  {' · '.join(health_parts)}"])
+    if m5 is not None and ea_sum.count > 0:
+        oos_wr = float(m5.get("oos_win_rate", 0.0)) * 100.0
+        oos_pf = float(m5.get("oos_profit_factor", 0.0))
+        drift_flag = " ⚠️" if (ea_sum.count >= 15 and ea_sum.profit_factor < 1.15) else ""
+        lines.append(
+            f"<b>DRIFT</b>   Live <code>{ea_sum.win_rate_pct:.1f}% / PF {_fmt_pf(ea_sum.profit_factor)}</code> vs OOS <code>{oos_wr:.1f}% / PF {oos_pf:.2f}</code>{drift_flag}"
+        )
 
     return "\n".join(lines)[:3800]

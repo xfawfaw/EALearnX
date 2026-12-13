@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![MetaTrader 5](https://img.shields.io/badge/MQL5-Exness_MT5-1E88E5)](mql5/Experts/EA_LearningX_Gold.mq5)
 [![ML](https://img.shields.io/badge/ML-XGBoost_%2B_HMM-FF6F00)](python/src/ml_trainer.py)
-[![Tests](https://img.shields.io/badge/Pytest-91_Passing-2EA44F)](python/tests/)
+[![Tests](https://img.shields.io/badge/Pytest-97_Passing-2EA44F)](python/tests/)
 [![Platform](https://img.shields.io/badge/OS-Windows_PowerShell-0078D6?logo=windows&logoColor=white)](scripts/start_background.ps1)
 
 [Architecture](#architecture) · [Strategy A++](#strategy-a) · [News Module](#post-news-continuation-module) · [Kill-Zones](#kill-zones--sessions) · [Weekly Audit & Alerts](#weekly-audit--proactive-alerts) · [Quickstart](#quickstart) · [Silent Background Mode](#silent-background-mode) · [Reference](#interactive-reference)
@@ -30,8 +30,8 @@ flowchart LR
     FEED -.->|"HMR Calendar & Price"| NEWS
 ```
 
-- **MQL5 Execution Layer** ([EA_LearningX_Gold.mq5](mql5/Experts/EA_LearningX_Gold.mq5)): Tick + `2s` timer loop handling `MARKET_BUY`, `MARKET_SELL`, `BUY_LIMIT`, and `SELL_LIMIT` with live fill-price re-anchoring of `SL/TP1/TP2`, Variant E split-TP, Break-Even lock, `30m` pre-BE time-stop, **Triple-Tier Daily Halt (`15%` realized balance loss, `20%` emergency floating drawdown, OR `15%` intraday realized peak-balance giveback)** persisted in MT5 `GlobalVariable` (`LX_DAY_HALT`, cleared at UTC midnight or explicit `/unlock_halt`), persisted `g_paused_by_user` + 48-bit hashed command dedup across chart timeframe switches, dynamic equity-scaled Cent lots (`0.42–0.56 × clamp(Eq/5000, 0.50, 1.50)`, hard cap `0.84`, hard per-trade risk cap `InpMaxRiskPerTradePct = 9.0%`), `risk_lot_override` support, `Keep #<ticket>` protection, and Exness HMR blackout guard.
-- **ML + V3 SMC Engine** ([ml_engine.py](python/src/ml_engine.py), [ml_trainer.py](python/src/ml_trainer.py), [smc.py](python/src/smc.py)): Computes 41 causal TA/SMC/HTF features + 3 forward-filtered `GaussianHMM` regime probabilities, scores Long/Short with symmetric train-prior calibrated `XGBoost` (`FrozenEstimator`), applies the tiered regime-gated `$7.00` SL floor (`Block RANGING` + `+0.04` prob boost below `$8.50`), and gates live auto-execution behind spread-adjusted (`$0.30`) walk-forward OOS validation (`PF >= 1.05`, `OOS trades >= 12`) with automatic rollback.
+- **MQL5 Execution Layer** ([EA_LearningX_Gold.mq5](mql5/Experts/EA_LearningX_Gold.mq5)): Tick + `2s` timer loop handling `MARKET_BUY`, `MARKET_SELL`, `BUY_LIMIT`, and `SELL_LIMIT` with live fill-price re-anchoring of `SL/TP1/TP2`, Variant E split-TP, Break-Even lock, `30m` pre-BE time-stop, **Max Entry-Drift Guard (`$1.50`)**, **Friday Pre-Close Flatten (`20:30 UTC` / `03:30 WIB`)**, **Triple-Tier Daily Halt (`15%` realized balance loss, `20%` emergency floating drawdown, OR `15%` intraday realized peak-balance giveback)** persisted in MT5 `GlobalVariable` (`LX_DAY_HALT`, cleared at UTC midnight or explicit `/unlock_halt`), persisted `g_paused_by_user` + 48-bit hashed command dedup across chart timeframe switches, dynamic equity-scaled Cent lots (`0.42–0.56 × clamp(Eq/5000, 0.50, 1.50)`, hard cap `0.84`, hard per-trade risk cap `InpMaxRiskPerTradePct = 9.0%`), `risk_lot_override` support, `Keep #<ticket>` protection, and Exness HMR blackout guard.
+- **ML + V3 SMC Engine** ([ml_engine.py](python/src/ml_engine.py), [ml_trainer.py](python/src/ml_trainer.py), [smc.py](python/src/smc.py)): Computes 41 causal TA/SMC/HTF features + 3 forward-filtered `GaussianHMM` regime probabilities, scores Long/Short with symmetric train-prior calibrated `XGBoost` (`FrozenEstimator`), applies the tiered regime-gated `$7.00` SL floor (`Block RANGING` + `+0.04` prob boost below `$8.50`), and gates live auto-execution behind **3-fold purged expanding walk-forward OOS validation** (`30,000` M5 bars ≈ 5 months, spread-adjusted `$0.30`, `PF >= 1.05`, `OOS trades >= 12`) with automatic rollback.
 - **Full-History Exness Sync & Watchdogs** ([mt5_feed.py](python/src/mt5_feed.py), [journal.py](python/src/journal.py), [telegram_bot.py](python/src/telegram_bot.py)): Reconciles complete MT5 `history_deals_get` exit deals (`profit + swap + commission + fee`) into `data/journal.db` with `signal_id ↔ ticket` attribution, BUY/SELL breakdown, and slippage tracking; syncs startup `PAUSE`/`RESUME` from persisted `data/runtime_state.json` (`sync_initial_ea_mode`), runs weekday-only nightly ML retrains (`Mon–Fri 22:00 UTC`), mutes `apscheduler`/`httpx` log noise, emits **Weekly 2x Profit Flip + Daily Minus / Peak-Giveback / Halt Telegram alerts**, and maintains disk-cached HMR calendar (`data/calendar_cache.json`) with stale-calendar and MT5-heartbeat watchdogs.
 - **Read-Only Macro Analyst** ([analyst.py](python/src/analyst.py)): Synthesizes ForexFactory calendar + Yahoo/Investing RSS headlines + SMC map for Telegram `/analyze` briefs without overriding ML execution.
 
@@ -88,9 +88,9 @@ Configured in [sessions.py](python/src/sessions.py) (`REQUIRE_KILLZONE=true`):
 
 ## Weekly Audit & Proactive Alerts
 
-- **Weekly `2x` Profit Flip Reminder:** Tracks realized `balance` against the UTC ISO-week Monday anchor (persisted in `data/runtime_state.json`). Fires **once per week** when `balance >= weekly_start_balance * 2.0` (`weekly_profit_target_mult = 2.0`), reminding you that the week's EA performance is already more than enough and offering menu controls to pause or protect profits.
+- **Weekly `2x` Profit Flip Reminder:** Tracks realized `balance` against the UTC ISO-week Monday anchor (persisted in `data/runtime_state.json`). Fires **once per week** when `balance >= weekly_start_balance * 2.0` (`weekly_profit_target_mult = 2.0`) with **`⏸ Pause for Week`** / **`▶ Keep Chasing`** buttons, plus an optional **`2x Auto-Pause: ON/OFF`** toggle (`weekly_auto_pause_at_2x = False` by default).
 - **Daily Minus, Peak-Giveback & Halt Alerts:** Fires **once per tier per UTC day** on floating daily minus (`-5%` / `-10%` via `daily_drawdown_warn_pcts`), intraday realized profit-giveback (`-10%` from intraday peak via `daily_peak_giveback_warn_pct`), and `🛑` when the EA's daily halt trips.
-- **Weekly Performance Audit CLI ([weekly_audit.py](scripts/weekly_audit.py)) & Saturday Telegram Delivery:** Automatically reconciles MT5 deals, archives the markdown report to `data/weekly_audits/`, and broadcasts a mobile HTML scorecard to Telegram every **Saturday at `09:00 WIB` (`02:00 UTC`)** (or anytime via `/audit`). Manual CLI:
+- **Weekly Performance Audit CLI ([weekly_audit.py](scripts/weekly_audit.py)) & Saturday Telegram Delivery:** Automatically reconciles MT5 deals, archives the markdown report to `data/weekly_audits/`, and broadcasts a mobile HTML scorecard (including **Live-vs-OOS Drift** tracking) to Telegram every **Saturday at `09:00 WIB` (`02:00 UTC`)** (or anytime via `/audit`). Manual CLI:
   ```powershell
   .\.venv\Scripts\python.exe scripts\weekly_audit.py --save
   ```
@@ -187,7 +187,8 @@ With Exness MT5 open and logged in:
 | `ml_min_sl_usd` / `ml_tiered_min_sl_usd` / `ml_max_sl_usd` | `$8.50` / `$7.00` (`+0.04` prob, `NoRANGING`) / `$15.00` | [config.py](python/src/config.py) |
 | `ml_pre_be_timestop_minutes` / `InpPreBeTimeStopMin` | `30` min | [config.py](python/src/config.py) / [EA_LearningX_Gold.mq5](mql5/Experts/EA_LearningX_Gold.mq5) |
 | `InpMaxDailyLossPct` / `EmergencyFloat` / `PeakGiveback` | `15.0%` realized / `20.0%` floating / `15.0%` peak giveback | [EA_LearningX_Gold.mq5](mql5/Experts/EA_LearningX_Gold.mq5) |
-| `weekly_profit_target_mult` | `2.0x` | [config.py](python/src/config.py) |
+| `weekly_profit_target_mult` / `weekly_auto_pause_at_2x` | `2.0x` / `False` | [config.py](python/src/config.py) |
+| `InpMaxEntryDriftUSD` / `InpFridayFlattenHourUTC` | `$1.50` / `20:30 UTC` | [EA_LearningX_Gold.mq5](mql5/Experts/EA_LearningX_Gold.mq5) |
 | `weekly_audit_enabled` / `weekly_audit_hour_utc` | `True` / `2` (`09:00 WIB` Sat) | [config.py](python/src/config.py) |
 | `daily_drawdown_warn_pcts` / `daily_peak_giveback_warn_pct` | `[5.0%, 10.0%]` / `10.0%` | [config.py](python/src/config.py) |
 | `news_trader_enabled` / `news_max_risk_pct` / `news_lead_brief_minutes` | `True` / `6.0%` / `35` min | [config.py](python/src/config.py) |
@@ -226,7 +227,7 @@ EA-LearningX/
 │   │   ├── news_trader.py              # T-35m Battle Plan & <=6% post-news continuation
 │   │   ├── schemas.py                  # Pydantic IPC & ML schemas
 │   │   └── telegram_bot.py             # Inline keyboard UI, alerts & commands
-│   └── tests/                          # 91 unit & integration tests
+│   └── tests/                          # 97 unit & integration tests
 ├── scripts/
 │   ├── compile_ea.ps1                  # MetaEditor64 compile & deploy to MT5 terminal
 │   ├── train_ml.py                     # CLI walk-forward trainer & OOS validator

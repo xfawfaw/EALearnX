@@ -90,6 +90,7 @@ class BotRuntimeState:
     daily_dd_notified_tiers: set[float] = field(default_factory=set)
     daily_peak_warn_sent: bool = False
     daily_halt_notified_date: str = ""
+    weekly_auto_pause_at_2x: bool = False
 
 
 class TelegramController:
@@ -118,6 +119,7 @@ class TelegramController:
         self.runtime = BotRuntimeState(
             mode=initial_mode,
             strategy_mode=settings.default_strategy_mode,
+            weekly_auto_pause_at_2x=settings.weekly_auto_pause_at_2x,
         )
         self._load_runtime_state()
 
@@ -164,6 +166,8 @@ class TelegramController:
                 self.runtime.daily_peak_warn_sent = bool(raw["daily_peak_warn_sent"])
             if "daily_halt_notified_date" in raw:
                 self.runtime.daily_halt_notified_date = str(raw["daily_halt_notified_date"])
+            if "weekly_auto_pause_at_2x" in raw:
+                self.runtime.weekly_auto_pause_at_2x = bool(raw["weekly_auto_pause_at_2x"])
         except Exception as exc:  # noqa: BLE001
             logger.debug("Ignoring corrupt runtime_state.json: %s", exc)
 
@@ -190,6 +194,7 @@ class TelegramController:
                         "daily_dd_notified_tiers": sorted(self.runtime.daily_dd_notified_tiers),
                         "daily_peak_warn_sent": self.runtime.daily_peak_warn_sent,
                         "daily_halt_notified_date": self.runtime.daily_halt_notified_date,
+                        "weekly_auto_pause_at_2x": self.runtime.weekly_auto_pause_at_2x,
                     },
                     indent=2,
                 ),
@@ -581,6 +586,7 @@ class TelegramController:
 
         kz_label = "◐ KillZone: ON" if self.settings.require_killzone else "○ Hours: 24/5"
         alerts_label = "◉ Alerts: ON" if self.runtime.trade_alerts_enabled else "○ Alerts: OFF"
+        auto_2x_label = "🎯 2x Auto-Pause: ON" if self.runtime.weekly_auto_pause_at_2x else "○ 2x Auto-Pause: OFF"
         return InlineKeyboardMarkup([
             [
                 InlineKeyboardButton(_mode_label("auto", "Auto"), callback_data="menu:mode:auto"),
@@ -604,12 +610,29 @@ class TelegramController:
             [
                 InlineKeyboardButton(kz_label, callback_data="menu:toggle_kz"),
                 InlineKeyboardButton(alerts_label, callback_data="menu:toggle_alerts"),
+                InlineKeyboardButton(auto_2x_label, callback_data="menu:toggle_auto_pause_2x"),
             ],
             [
                 InlineKeyboardButton("▪ Move BE", callback_data="menu:be"),
                 InlineKeyboardButton("↻ Retrain ML", callback_data="ml:retrain"),
                 InlineKeyboardButton("× Close All", callback_data="menu:close_all"),
             ],
+        ])
+
+    def _weekly_2x_keyboard(self, auto_paused: bool) -> InlineKeyboardMarkup:
+        if auto_paused:
+            return InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton("▶ Resume Chasing", callback_data="menu:mode:auto"),
+                    InlineKeyboardButton("◈ Stats", callback_data="menu:stats"),
+                ],
+            ])
+        return InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("⏸ Pause for Week", callback_data="menu:mode:pause"),
+                InlineKeyboardButton("▶ Keep Chasing", callback_data="menu:keep_chasing"),
+            ],
+            [InlineKeyboardButton("◈ Stats", callback_data="menu:stats")],
         ])
 
     def _format_ml_models_html(self) -> str:
@@ -1307,6 +1330,24 @@ class TelegramController:
             await self._edit_menu_safely(query, unchanged_notice=f"▪ Trade alerts: <b>{state_lbl}</b>")
             return
 
+        if data == "menu:toggle_auto_pause_2x":
+            self.runtime.weekly_auto_pause_at_2x = not self.runtime.weekly_auto_pause_at_2x
+            self._save_runtime_state()
+            state_lbl = "ON" if self.runtime.weekly_auto_pause_at_2x else "OFF"
+            await self._safe_answer(query, f"2x Auto-Pause: {state_lbl}")
+            await self._edit_menu_safely(query, unchanged_notice=f"🎯 2x Auto-Pause: <b>{state_lbl}</b>")
+            return
+
+        if data == "menu:keep_chasing":
+            await self._safe_answer(query, "Continuing live trading")
+            await self._edit_or_reply(
+                query,
+                f"▶ <b>Keep Chasing Confirmed</b> — EA remains in <code>{self.runtime.mode.upper()}</code> mode "
+                "(<code>9%</code> per-trade risk cap &amp; <code>15%</code> peak-giveback halt remain active).",
+                reply_markup=self._build_menu_keyboard(),
+            )
+            return
+
         await self._safe_answer(query)
 
         if data == "confirm_close_all":
@@ -1867,6 +1908,11 @@ class TelegramController:
         ):
             self.runtime.weekly_target_notified_key = cur_week_key
             dirty = True
+            auto_paused = False
+            if self.runtime.weekly_auto_pause_at_2x and self.runtime.mode != "pause":
+                self.runtime.mode = "pause"
+                self.bridge.send_command("PAUSE")
+                auto_paused = True
             if can_alert:
                 ratio = state.balance / self.runtime.weekly_start_balance
                 gain = state.balance - self.runtime.weekly_start_balance
@@ -1875,6 +1921,11 @@ class TelegramController:
                 bal_txt = self._format_money(state.balance, ccy)
                 gain_txt = self._format_money(gain, ccy, signed=True)
                 eq_txt = self._format_money(state.equity, ccy)
+                footer = (
+                    "<i>Auto-paused EA to protect your 2x flip — tap <b>Resume Chasing</b> anytime if you want to keep trading.</i>"
+                    if auto_paused
+                    else "<i>This week's EA performance is already more than enough — tap <b>Pause for Week</b> to lock profit, or <b>Keep Chasing</b> to continue.</i>"
+                )
                 await self._broadcast(
                     context,
                     f"<b>🏆 WEEKLY {mult_target:g}x TARGET HIT ({ratio:.2f}x)</b>\n"
@@ -1884,8 +1935,8 @@ class TelegramController:
                     f"<b>GAIN</b>   <code>{gain_txt} ({gain_pct:+.1f}%)</code>\n"
                     f"<b>EQ</b>     <code>{eq_txt}</code>\n"
                     "──────────────────\n"
-                    "<i>This week's EA performance is already more than enough — consider pausing the EA or locking/withdrawing profit to protect your 2x flip.</i>",
-                    reply_markup=self._build_menu_keyboard(),
+                    f"{footer}",
+                    reply_markup=self._weekly_2x_keyboard(auto_paused),
                 )
 
         # B. Daily anchor & minus/drawdown/giveback/halt checks

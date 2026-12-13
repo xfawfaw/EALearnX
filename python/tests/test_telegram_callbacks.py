@@ -1056,6 +1056,70 @@ def test_cmd_audit_replies_with_scorecard(tmp_path) -> None:
     assert "WEEKLY EA AUDIT" in reply_mock.call_args.args[0]
 
 
+def test_weekly_2x_auto_pause_toggle_and_keep_chasing_callback(tmp_path) -> None:
+    from datetime import datetime, timezone
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        journal_db_path=tmp_path / "journal.db",
+        runtime_state_path=tmp_path / "runtime_state.json",
+        calendar_cache_path=tmp_path / "calendar_cache.json",
+        telegram_allowed_user_ids=[12345],
+        default_execution_mode="auto",
+    )
+    bridge = Mt5Bridge(settings.bridge_dir)
+    bridge.ensure_dir()
+    ctrl = TelegramController(
+        settings=settings,
+        bridge=bridge,
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=TradeJournal(settings.journal_db_path),
+        ml_runner=SimpleNamespace(is_mode_verified=lambda mode: True),  # type: ignore[arg-type]
+    )
+    sent: list[str] = []
+
+    async def fake_broadcast(ctx, text, reply_markup=None):  # noqa: ARG001
+        sent.append(text)
+
+    ctrl._broadcast = fake_broadcast  # type: ignore[method-assign]
+    assert ctrl.runtime.weekly_auto_pause_at_2x is False
+
+    # Toggle ON via callback
+    q_toggle = SimpleNamespace(
+        data="menu:toggle_auto_pause_2x",
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+        message=SimpleNamespace(reply_text=AsyncMock()),
+    )
+    u_toggle = SimpleNamespace(effective_user=SimpleNamespace(id=12345), callback_query=q_toggle)
+    asyncio.run(ctrl.handle_callback(u_toggle, SimpleNamespace()))  # type: ignore[arg-type]
+    assert ctrl.runtime.weekly_auto_pause_at_2x is True
+
+    # Hit 2x -> auto-pauses EA and switches mode to pause
+    mon = datetime(2026, 12, 14, 8, 0, tzinfo=timezone.utc)
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), _make_ea_state(int(mon.timestamp()), 4000.0, 4000.0), now_utc=mon))
+    fri = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    asyncio.run(ctrl._check_profit_and_drawdown_alerts(SimpleNamespace(), _make_ea_state(int(fri.timestamp()), 8200.0, 8200.0), now_utc=fri))
+    assert ctrl.runtime.mode == "pause"
+    assert '"action": "PAUSE"' in (settings.bridge_dir / "ea_command.json").read_text(encoding="utf-8")
+    assert "Auto-paused EA to protect your 2x flip" in sent[0]
+
+    # Test menu:keep_chasing callback
+    ctrl.runtime.mode = "auto"
+    q_keep = SimpleNamespace(
+        data="menu:keep_chasing",
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+        message=SimpleNamespace(reply_text=AsyncMock()),
+    )
+    u_keep = SimpleNamespace(effective_user=SimpleNamespace(id=12345), callback_query=q_keep)
+    asyncio.run(ctrl.handle_callback(u_keep, SimpleNamespace()))  # type: ignore[arg-type]
+    assert ctrl.runtime.mode == "auto"
+    assert "Keep Chasing Confirmed" in q_keep.edit_message_text.call_args.args[0]
+
+
 def test_macro_line_in_analysis_caption_and_smc_card(tmp_path: Path) -> None:
     from python.src.schemas import MacroContext, SmcSnapshot, TimeframeStructure
 

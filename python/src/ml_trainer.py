@@ -581,7 +581,7 @@ def _simulate_position_with_be(
     return round(pnl, 4), be_idx, exit_j
 
 
-def simulate_finalized_oos_backtest(
+def _simulate_finalized_oos_components(
     features_df: pd.DataFrame,
     slice_obj: slice,
     probs_long: np.ndarray,
@@ -608,13 +608,13 @@ def simulate_finalized_oos_backtest(
     tiered_sl_prob_boost: float = 0.04,
     regime_labels: np.ndarray | None = None,
     min_prob_gap: float = 0.0,
-) -> tuple[int, float, float, float]:
-    """Simulate full finalized strategy (V3 SMC + KZ/Off-KZ threshold + Variant E + B2 Layering)."""
+) -> tuple[int, int, float, float, float]:
+    """Simulate finalized strategy and return (trades, win_count, gross_profit, gross_loss, net_pnl)."""
     start_idx = slice_obj.start or 0
     stop_idx = slice_obj.stop if slice_obj.stop is not None else len(features_df)
     n_seg = stop_idx - start_idx
     if n_seg <= 0:
-        return 0, 0.0, 0.0, 0.0
+        return 0, 0, 0.0, 0.0, 0.0
 
     spec = MODE_SPECS[mode]
     highs = features_df["h"].to_numpy(dtype=float)
@@ -752,15 +752,150 @@ def simulate_finalized_oos_backtest(
 
     trades = len(trade_pnls)
     if trades == 0:
-        return 0, 0.0, 0.0, 0.0
+        return 0, 0, 0.0, 0.0, 0.0
     wins = [p for p in trade_pnls if p > 0.0]
     losses = [p for p in trade_pnls if p <= 0.0]
-    win_rate = float(len(wins) / trades)
     net_pnl = float(np.sum(trade_pnls))
     gp = float(np.sum(wins)) if wins else 0.0
     gl = float(np.sum([abs(p) for p in losses])) if losses else 0.0
+    return trades, len(wins), gp, gl, net_pnl
+
+
+def simulate_finalized_oos_backtest(
+    features_df: pd.DataFrame,
+    slice_obj: slice,
+    probs_long: np.ndarray,
+    probs_short: np.ndarray,
+    mode: StrategyMode,
+    base_threshold: float,
+    *,
+    m15_df: pd.DataFrame,
+    h1_df: pd.DataFrame | None = None,
+    spread_cost_usd: float = 0.30,
+    require_killzone: bool = False,
+    min_sl_usd: float = 0.0,
+    max_sl_usd: float = 15.0,
+    pre_be_timestop_minutes: int = 0,
+    smc_gate_enabled: bool = True,
+    use_htf_veto: bool = False,
+    killzone_threshold_floor: float = 0.41,
+    off_killzone_threshold_boost: float = 0.02,
+    b2_layering: bool = True,
+    cent_lot_min: float = 0.36,
+    cent_lot_max: float = 0.50,
+    fallback_lot: float = 0.02,
+    tiered_min_sl_usd: float = 0.0,
+    tiered_sl_prob_boost: float = 0.04,
+    regime_labels: np.ndarray | None = None,
+    min_prob_gap: float = 0.0,
+) -> tuple[int, float, float, float]:
+    """Simulate full finalized strategy (V3 SMC + KZ/Off-KZ threshold + Variant E + B2 Layering)."""
+    trades, win_cnt, gp, gl, net_pnl = _simulate_finalized_oos_components(
+        features_df,
+        slice_obj,
+        probs_long,
+        probs_short,
+        mode,
+        base_threshold,
+        m15_df=m15_df,
+        h1_df=h1_df,
+        spread_cost_usd=spread_cost_usd,
+        require_killzone=require_killzone,
+        min_sl_usd=min_sl_usd,
+        max_sl_usd=max_sl_usd,
+        pre_be_timestop_minutes=pre_be_timestop_minutes,
+        smc_gate_enabled=smc_gate_enabled,
+        use_htf_veto=use_htf_veto,
+        killzone_threshold_floor=killzone_threshold_floor,
+        off_killzone_threshold_boost=off_killzone_threshold_boost,
+        b2_layering=b2_layering,
+        cent_lot_min=cent_lot_min,
+        cent_lot_max=cent_lot_max,
+        fallback_lot=fallback_lot,
+        tiered_min_sl_usd=tiered_min_sl_usd,
+        tiered_sl_prob_boost=tiered_sl_prob_boost,
+        regime_labels=regime_labels,
+        min_prob_gap=min_prob_gap,
+    )
+    if trades == 0:
+        return 0, 0.0, 0.0, 0.0
+    win_rate = float(win_cnt / trades)
     pf = (gp / gl) if gl > 0.0 else (99.0 if gp > 0.0 else 0.0)
     return trades, round(win_rate, 4), round(pf, 4), round(net_pnl, 4)
+
+
+def _evaluate_3fold_finalized_oos(
+    features_df: pd.DataFrame,
+    X_features: np.ndarray,
+    X_regime: np.ndarray,
+    y_l: np.ndarray,
+    y_s: np.ndarray,
+    mode: StrategyMode,
+    embargo: int,
+    *,
+    killzone_threshold_cap: float,
+    sim_kwargs: dict[str, Any],
+) -> tuple[int, float, float, float, float]:
+    """Run 3-fold purged expanding walk-forward OOS validation for large datasets (>=18k bars)."""
+    n = len(features_df)
+    fold_bounds = [
+        (int(n * 0.37), int(n * 0.50), int(n * 0.67)),
+        (int(n * 0.53), int(n * 0.67), int(n * 0.83)),
+        (int(n * 0.70), int(n * 0.83), n),
+    ]
+    tot_trades = 0
+    tot_wins = 0
+    tot_gp = 0.0
+    tot_gl = 0.0
+    tot_net = 0.0
+    last_th = 0.42
+
+    for tr_end, va_end, oo_end in fold_bounds:
+        tr_sl = slice(0, tr_end)
+        va_sl = slice(tr_end + embargo, va_end)
+        oo_sl = slice(va_end + embargo, oo_end)
+
+        rm = RegimeModel.fit(X_regime[tr_sl], random_state=42)
+        rp, rl = rm.predict_proba_causal(X_regime)
+        Xf = np.column_stack([X_features, rp])
+        sp = 0.5 * (float(np.mean(y_l[tr_sl])) + float(np.mean(y_s[tr_sl])))
+        ml = _fit_calibrated_xgb(Xf[tr_sl], y_l[tr_sl], Xf[va_sl], y_l[va_sl], random_state=42, target_prior=sp)
+        ms = _fit_calibrated_xgb(Xf[tr_sl], y_s[tr_sl], Xf[va_sl], y_s[va_sl], random_state=42, target_prior=sp)
+
+        fold_kwargs = dict(sim_kwargs)
+        fold_kwargs["regime_labels"] = np.asarray(rl)
+        min_vt = min(12, max(3, (va_sl.stop - va_sl.start) // 100))
+        fold_th = search_best_finalized_threshold(
+            features_df,
+            va_sl,
+            ml.predict_proba(Xf[va_sl])[:, 1],
+            ms.predict_proba(Xf[va_sl])[:, 1],
+            mode,
+            min_trades=min_vt,
+            killzone_threshold_cap=killzone_threshold_cap,
+            **fold_kwargs,
+        )
+        t_cnt, w_cnt, gp, gl, net = _simulate_finalized_oos_components(
+            features_df,
+            oo_sl,
+            ml.predict_proba(Xf[oo_sl])[:, 1],
+            ms.predict_proba(Xf[oo_sl])[:, 1],
+            mode,
+            fold_th,
+            **fold_kwargs,
+        )
+        tot_trades += t_cnt
+        tot_wins += w_cnt
+        tot_gp += gp
+        tot_gl += gl
+        tot_net += net
+        last_th = fold_th
+
+    if tot_trades == 0:
+        return 0, 0.0, 0.0, 0.0, last_th
+    wr = round(float(tot_wins / tot_trades), 4)
+    pf = round((tot_gp / tot_gl) if tot_gl > 0.0 else (99.0 if tot_gp > 0.0 else 0.0), 4)
+    return tot_trades, wr, pf, round(tot_net, 4), last_th
 
 
 def search_best_finalized_threshold(
@@ -1109,7 +1244,54 @@ def train_and_validate_mode(
         or killzone_threshold_floor > 0.0
         or off_killzone_threshold_boost > 0.0
     )
-    if use_finalized:
+    if use_finalized and valid_len >= 18000:
+        m15_src = df if mode == "M15_PRECISION" else (htf_df if htf_df is not None else df)
+        sim_kwargs_3f: dict[str, Any] = {
+            "m15_df": m15_src,
+            "h1_df": h1_df,
+            "spread_cost_usd": spread_cost_usd,
+            "require_killzone": require_killzone,
+            "min_sl_usd": min_sl_usd,
+            "max_sl_usd": max_sl_usd,
+            "pre_be_timestop_minutes": pre_be_timestop_minutes,
+            "smc_gate_enabled": smc_gate_enabled,
+            "use_htf_veto": use_htf_veto,
+            "killzone_threshold_floor": killzone_threshold_floor,
+            "off_killzone_threshold_boost": off_killzone_threshold_boost,
+            "b2_layering": b2_layering,
+            "cent_lot_min": cent_lot_min,
+            "cent_lot_max": cent_lot_max,
+            "fallback_lot": lot_total,
+            "tiered_min_sl_usd": tiered_min_sl_usd,
+            "tiered_sl_prob_boost": tiered_sl_prob_boost,
+            "regime_labels": np.asarray(regime_labels),
+            "min_prob_gap": min_prob_gap,
+        }
+        oos_trades, oos_wr, oos_pf, oos_net_pnl, best_th = _evaluate_3fold_finalized_oos(
+            features_df,
+            X_features,
+            X_regime,
+            y_l,
+            y_s,
+            mode,
+            embargo,
+            killzone_threshold_cap=killzone_threshold_cap,
+            sim_kwargs=sim_kwargs_3f,
+        )
+        # Fit production models on the freshest 80% train / 20% calibration split
+        fin_tr = slice(0, int(n * 0.80))
+        fin_va = slice(min(n - 5, int(n * 0.80) + embargo), n)
+        regime_model = RegimeModel.fit(X_regime[fin_tr], random_state=42)
+        fin_rp, _ = regime_model.predict_proba_causal(X_regime)
+        X_fin = np.column_stack([X_features, fin_rp])
+        fin_prior = 0.5 * (float(np.mean(y_l[fin_tr])) + float(np.mean(y_s[fin_tr])))
+        model_long = _fit_calibrated_xgb(
+            X_fin[fin_tr], y_l[fin_tr], X_fin[fin_va], y_l[fin_va], random_state=42, target_prior=fin_prior
+        )
+        model_short = _fit_calibrated_xgb(
+            X_fin[fin_tr], y_s[fin_tr], X_fin[fin_va], y_s[fin_va], random_state=42, target_prior=fin_prior
+        )
+    elif use_finalized:
         m15_src = df if mode == "M15_PRECISION" else (htf_df if htf_df is not None else df)
         sim_kwargs: dict[str, Any] = {
             "m15_df": m15_src,

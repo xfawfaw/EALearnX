@@ -64,8 +64,8 @@ class Settings(BaseSettings):
     ml_spread_cost_usd: float = Field(default=0.30, ge=0.0)
     ml_min_profit_factor: float = Field(default=1.05, ge=1.0)
     ml_min_oos_trades: int = Field(default=12, ge=1)
-    ml_m15_bars: int = Field(default=6000, ge=500)
-    ml_m5_bars: int = Field(default=12000, ge=1000)
+    ml_m15_bars: int = Field(default=12000, ge=500)
+    ml_m5_bars: int = Field(default=30000, ge=1000)
     ml_poll_interval_seconds: int = Field(default=15, ge=1, le=300)
     ml_retrain_hour_utc: int = Field(default=22, ge=0, le=23)
     ml_min_sl_usd: float = Field(default=8.5, ge=0.0)
@@ -96,6 +96,7 @@ class Settings(BaseSettings):
 
     # Weekly Profit Milestone & Daily Drawdown Alerts
     weekly_profit_target_mult: float = Field(default=2.0, ge=1.1, le=20.0)
+    weekly_auto_pause_at_2x: bool = False
     daily_drawdown_warn_pcts: Annotated[list[float], NoDecode] = Field(
         default_factory=lambda: [5.0, 10.0]
     )

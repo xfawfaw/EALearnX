@@ -36,6 +36,9 @@ input double        InpMaxDailyLossPct    = 15.0;             // Daily max REALI
 input double        InpEmergencyFloatLossPct = 20.0;          // Emergency FLOATING equity loss halt (% of day start; 0=off)
 input double        InpMaxRiskPerTradePct = 9.0;              // Hard max risk per trade (% equity, 0=off; caps wide-SL tail)
 input double        InpPeakGivebackHaltPct = 15.0;            // Intraday realized peak-balance trailing halt (% drop from day peak; 0=off)
+input double        InpMaxEntryDriftUSD     = 1.50;           // Max allowed price drift from signal entry on market orders (USD, 0=off)
+input int           InpFridayFlattenHourUTC = 20;             // Friday pre-close auto-flatten UTC hour (<0=off; 20:30 UTC = 03:30 WIB Sat)
+input int           InpFridayFlattenMinUTC  = 30;             // Friday pre-close auto-flatten UTC minute
 input int           InpMaxOpenPositions   = 4;                // Max concurrent unheld BE-locked pyramid positions (B2: up to 4)
 input int           InpMaxPendingOrders   = 2;                // Max concurrent pending orders (legacy AI limit mode)
 input bool          InpCloseOnOppositeBias= false;            // Close open trade if AI reverses strongly
@@ -487,6 +490,24 @@ void ManageOpenPositions()
             PrintFormat("[EA-LearningX] Runner timeout close #%I64u (deadline=%I64d)", ticket, max_hold);
            }
          continue;
+        }
+
+      // 0a. Friday Pre-Close Flatten Guard (respects Keep / Hold lock)
+      if(InpFridayFlattenHourUTC >= 0 && !IsHeldPosition(ticket, g_pos.Comment()))
+        {
+         MqlDateTime fdt;
+         TimeToStruct(TimeGMT(), fdt);
+         if(fdt.day_of_week == 5 &&
+            (fdt.hour > InpFridayFlattenHourUTC ||
+             (fdt.hour == InpFridayFlattenHourUTC && fdt.min >= InpFridayFlattenMinUTC)))
+           {
+            if(g_trade.PositionClose(ticket))
+              {
+               ClearTicketState(ticket);
+               PrintFormat("[EA-LearningX] Friday pre-close flatten #%I64u (%02d:%02d UTC)", ticket, fdt.hour, fdt.min);
+              }
+            continue;
+           }
         }
 
       // 0b. Variant E: Split TP1 partial close + BE lock + slow ATR runner trail (no pre-TP1 SL choke)
@@ -1096,6 +1117,12 @@ void ProcessAiSignal()
         }
 
       double entry = is_buy ? ask : bid;
+      if(InpMaxEntryDriftUSD > 0.0 && limit_price > 0.0 && MathAbs(entry - limit_price) > InpMaxEntryDriftUSD)
+        {
+         PrintFormat("[EA-LearningX] Signal %s skipped: entry drift $%.2f > MaxDrift $%.2f (live=%.2f vs sig=%.2f)",
+                     sig_id, MathAbs(entry - limit_price), InpMaxEntryDriftUSD, entry, limit_price);
+         return;
+        }
       double ref_px = (limit_price > 0.0) ? limit_price : entry;
       double sl_dist = (sl_price > 0.0) ? MathAbs(ref_px - sl_price) : InpFallbackSL_USD;
       double tp_dist = (tp_price > 0.0) ? MathAbs(tp_price - ref_px) : InpFallbackTP_USD;

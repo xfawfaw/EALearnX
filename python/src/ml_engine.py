@@ -537,7 +537,7 @@ class MlSignalRunner:
             h1_df: pd.DataFrame | None = None
             if self.settings.ml_smc_gate_enabled:
                 try:
-                    h1_df = self.mt5_feed.fetch_closed_bars("H1", 2000)
+                    h1_df = self.mt5_feed.fetch_closed_bars("H1", 3500)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("H1 fetch failed during retrain; using M15 fallback: %s", exc)
             common = {

@@ -209,6 +209,15 @@ def test_format_weekly_audit_html_compact_and_accurate(tmp_path: Path) -> None:
     assert "+500.00 USC" in msg
     assert "Excluded 1 manual trade(s)" in msg
     assert "low-n" in msg
+    assert "DRIFT" in msg
+
+    md = generate_weekly_report(
+        db_path=db_path,
+        start_date=dt.date(2026, 12, 7),
+        end_date=dt.date(2026, 12, 12),
+        models_dir=models_dir,
+    )
+    assert "Live vs OOS Drift (M5):" in md
 
 
 def test_weekly_audit_includes_macro_shadow_breakdowns_when_tagged(tmp_path: Path) -> None:
