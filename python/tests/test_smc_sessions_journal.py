@@ -301,3 +301,131 @@ def test_journal_attributes_signal_slippage_and_side_stats(tmp_path: Path) -> No
     assert stats.buy_losses == 0
     assert stats.sell_wins == 0
     assert stats.avg_slippage_usd == 0.45
+
+
+def test_macro_context_ote_second_bottom_and_journal_shadow(tmp_path: Path) -> None:
+    import sqlite3
+    from python.src.schemas import MlPrediction
+    from python.src.smc import compute_macro_context, format_smc_summary
+
+    # Construct rising D1 bars with swing highs/lows (BULLISH) and H4 bars with a recent sweep below prior low (2ndBtm) inside BUY_OTE
+    d1_bars = _make_bars(
+        [
+            (3500, 3510, 3495, 3508),
+            (3508, 3520, 3505, 3518),
+            (3518, 3530, 3512, 3525),  # Swing high 1
+            (3525, 3526, 3510, 3512),
+            (3512, 3515, 3502, 3506),  # Swing low 1
+            (3506, 3522, 3505, 3520),
+            (3520, 3540, 3518, 3538),
+            (3538, 3555, 3535, 3550),  # Swing high 2
+            (3550, 3552, 3530, 3532),
+            (3532, 3536, 3522, 3528),  # Swing low 2 (HL)
+            (3528, 3548, 3526, 3545),
+            (3545, 3570, 3542, 3566),  # BOS_UP
+        ],
+        step=86400,
+    )
+    h4_bars = _make_bars(
+        [
+            (3600, 3610, 3595, 3608),
+            (3608, 3620, 3605, 3618),
+            (3618, 3640, 3615, 3635),  # swing high 3640
+            (3635, 3638, 3602, 3605),
+            (3605, 3612, 3590, 3600),  # prior swing low 3590
+            (3600, 3615, 3598, 3610),
+            (3610, 3614, 3596, 3604),
+            (3604, 3612, 3586, 3599),  # sweeps 3590 low and closes back above -> 2ndBtm
+        ],
+        step=14400,
+    )
+    macro = compute_macro_context(h4_bars, d1_bars, current_price=3599.0)
+    assert macro.d1_trend == "BULLISH"
+    assert macro.d1_ema_bias == "BULLISH"
+    assert macro.h4_ote_side == "BUY_OTE"
+    assert macro.h4_second_bottom is True
+    assert macro.h4_ote_low < macro.h4_ote_high
+
+    mkt = MarketContext(
+        updated_at_unix=1760000000,
+        symbol="XAUUSDc",
+        bid=3598.9,
+        ask=3599.1,
+        spread_usd=0.2,
+        atr_h1_14=10.0,
+        h4_bars=h4_bars,
+        h1_bars=h4_bars,
+        m15_bars=h4_bars,
+    )
+    snap = build_smc_snapshot(mkt, d1_bars=d1_bars)
+    assert snap.d1 is not None
+    assert snap.macro is not None
+    summary = format_smc_summary(snap)
+    assert "Macro=" in summary
+    assert "2ndBtm" in summary
+
+    # Verify idempotent migration on a legacy signals table lacking macro_* columns
+    db_file = tmp_path / "legacy_journal.db"
+    conn = sqlite3.connect(db_file)
+    conn.executescript(
+        """
+        CREATE TABLE signals (
+            signal_id TEXT PRIMARY KEY,
+            created_at INTEGER NOT NULL,
+            bias TEXT NOT NULL,
+            order_intent TEXT NOT NULL,
+            trade_allowed INTEGER NOT NULL,
+            confluence_score INTEGER NOT NULL,
+            confidence REAL NOT NULL,
+            sentiment_score REAL NOT NULL,
+            session_name TEXT NOT NULL,
+            limit_price REAL NOT NULL,
+            sl_price REAL NOT NULL,
+            tp_price REAL NOT NULL,
+            validation_note TEXT NOT NULL
+        );
+        """
+    )
+    conn.close()
+
+    journal = TradeJournal(db_file)
+    pred = MlPrediction(
+        mode="M5_INTRADAY",
+        bar_time_unix=1796700000,
+        timeframe="M5",
+        regime="TRENDING",
+        prob_long=0.52,
+        prob_short=0.31,
+        threshold=0.42,
+        order_intent="MARKET_BUY",
+        confidence=52,
+        entry_price=3599.0,
+        sl_price=3589.0,
+        tp_price=3625.0,
+        macro_h4_trend="BULLISH",
+        macro_d1_trend="BULLISH",
+        macro_h4_pd=0.24,
+        macro_in_ote=True,
+        macro_has_sweep=True,
+    )
+    sig = EaSignalPayload(
+        signal_id="ml_macro_shadow_1",
+        generated_at_unix=1796700001,
+        expires_at_unix=1796700301,
+        bias="BULLISH",
+        order_intent="MARKET_BUY",
+        trade_allowed=True,
+        limit_price=3599.0,
+        sl_price=3589.0,
+        tp_price=3625.0,
+        confidence=0.52,
+    )
+    journal.record_ml_signal(pred, sig, "LONDON_KILLZONE")
+
+    conn2 = sqlite3.connect(db_file)
+    row = conn2.execute(
+        "SELECT macro_h4_trend, macro_d1_trend, macro_h4_pd, macro_in_ote, macro_has_sweep FROM signals WHERE signal_id=?",
+        ("ml_macro_shadow_1",),
+    ).fetchone()
+    conn2.close()
+    assert row == ("BULLISH", "BULLISH", 0.24, 1, 1)

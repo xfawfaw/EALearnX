@@ -904,4 +904,81 @@ def test_runner_blocks_coinflip_ml_probability_gap(tmp_path) -> None:
         assert pred_ok.order_intent == "MARKET_SELL"
 
 
+def test_predict_mode_populates_macro_shadow_without_altering_execution(tmp_path) -> None:
+    from unittest.mock import patch
+    from python.src.ml_trainer import TrainedBundle
+    from python.src.ml_regime import RegimeModel
+    from python.src.ml_features import FEATURE_COLUMNS, REGIME_COLUMNS, compute_features
+    from python.src.schemas import MlMetricsSummary
+    from python.src.smc import SmcMlGateResult
+
+    m15_df = _bars(700, 900)
+    m5_df = _bars(900, 300)
+    feat = compute_features(m5_df, htf_df=m15_df)
+    reg = RegimeModel.fit(feat[list(REGIME_COLUMNS)].to_numpy(dtype=float), random_state=42)
+
+    class _ConstProb:
+        def __init__(self, p: float) -> None:
+            self.p = p
+
+        def predict_proba(self, X):
+            return np.tile([1.0 - self.p, self.p], (len(X), 1))
+
+    class _RaisingMacroFeed(_FakeFeed):
+        def fetch_closed_bars(self, tf: str, count: int) -> pd.DataFrame:
+            if tf in {"H4", "D1"}:
+                raise RuntimeError(f"Unsupported {tf}")
+            return super().fetch_closed_bars(tf, count)
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        ml_smc_gate_enabled=True,
+        ml_min_prob_gap=0.06,
+    )
+    bundle = TrainedBundle(
+        mode="M5_INTRADAY",
+        feature_cols=list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"],
+        regime_model=reg,
+        xgb_long=_ConstProb(0.55),
+        xgb_short=_ConstProb(0.30),
+        threshold=0.41,
+        metrics=MlMetricsSummary(
+            mode="M5_INTRADAY",
+            trained_at_unix=1795816809,
+            oos_trades=30,
+            oos_win_rate=0.65,
+            oos_profit_factor=2.0,
+            oos_net_pnl_usd=1000.0,
+            chosen_threshold=0.41,
+            verified_for_live=True,
+        ),
+    )
+
+    r_ok = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
+    r_ok._bundles["M5_INTRADAY"] = bundle
+    r_err = MlSignalRunner(settings, _RaisingMacroFeed(m15_df, m5_df), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
+    r_err._bundles["M5_INTRADAY"] = bundle
+
+    pass_gate = SmcMlGateResult(
+        allowed=True, path="inst_trend", reason="SMC OK [Trend]: test",
+        h1_trend="BULLISH", h1_pd=0.28, m15_trend="BULLISH", m15_pd=0.35,
+        factors=("BullOB", "SSL_Sweep"), confluence_score=0.70,
+    )
+    kz_time = datetime(2026, 11, 30, 13, 30, tzinfo=timezone.utc)
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
+        p_ok, _ = r_ok.predict_mode("M5_INTRADAY", now_utc=kz_time)
+        p_err, _ = r_err.predict_mode("M5_INTRADAY", now_utc=kz_time)
+
+    # Identical execution decisions regardless of macro shadow availability
+    assert p_ok.order_intent == p_err.order_intent == "MARKET_BUY"
+    assert p_ok.lot_scale == p_err.lot_scale
+    assert p_ok.macro_h4_trend in {"BULLISH", "BEARISH", "RANGING"}
+    assert p_ok.macro_d1_trend in {"BULLISH", "BEARISH", "RANGING"}
+    assert p_ok.macro_in_ote is True
+    assert p_ok.macro_has_sweep is True
+    assert p_err.macro_h4_trend == ""
+
+
 

@@ -116,6 +116,10 @@ def _match_signal(row: dict[str, Any], allowed_sigs: list[dict[str, Any]]) -> di
             "sl_price": row["sig_sl_price"],
             "tp_price": row["sig_tp_price"],
             "limit_price": row["sig_limit_price"],
+            "macro_h4_trend": row.get("sig_macro_h4_trend", ""),
+            "macro_d1_trend": row.get("sig_macro_d1_trend", ""),
+            "macro_in_ote": row.get("sig_macro_in_ote", 0),
+            "macro_has_sweep": row.get("sig_macro_has_sweep", 0),
         }
     opened_at = int(row["opened_at"])
     best: dict[str, Any] | None = None
@@ -210,11 +214,26 @@ def _collect_weekly_audit_data(
     try:
         cur = conn.cursor()
         trade_cols = {r[1] for r in cur.execute("PRAGMA table_info(trades)").fetchall()}
+        sig_cols = {r[1] for r in cur.execute("PRAGMA table_info(signals)").fetchall()}
         has_sig_id = "signal_id" in trade_cols
         has_exp_px = "expected_price" in trade_cols
+        has_macro = "macro_h4_trend" in sig_cols
 
         select_sig_col = "t.signal_id" if has_sig_id else "'' AS signal_id"
         select_exp_col = "t.expected_price" if has_exp_px else "0.0 AS expected_price"
+        select_macro_cols = (
+            "s.macro_h4_trend AS sig_macro_h4_trend, "
+            "s.macro_d1_trend AS sig_macro_d1_trend, "
+            "s.macro_in_ote AS sig_macro_in_ote, "
+            "s.macro_has_sweep AS sig_macro_has_sweep"
+            if has_macro
+            else (
+                "'' AS sig_macro_h4_trend, "
+                "'' AS sig_macro_d1_trend, "
+                "0 AS sig_macro_in_ote, "
+                "0 AS sig_macro_has_sweep"
+            )
+        )
         join_clause = "LEFT JOIN signals s ON t.signal_id = s.signal_id" if has_sig_id else "LEFT JOIN signals s ON 0 = 1"
 
         all_rows = [
@@ -229,7 +248,8 @@ def _collect_weekly_audit_data(
                        s.validation_note AS sig_validation_note,
                        s.sl_price AS sig_sl_price,
                        s.tp_price AS sig_tp_price,
-                       s.limit_price AS sig_limit_price
+                       s.limit_price AS sig_limit_price,
+                       {select_macro_cols}
                 FROM trades t
                 {join_clause}
                 WHERE t.opened_at >= ? AND t.opened_at < ?
@@ -285,6 +305,23 @@ def _collect_weekly_audit_data(
         if exp_px > 0.0:
             slip = (float(r["open_price"]) - exp_px) if r["side"] == "BUY" else (exp_px - float(r["open_price"]))
         dur = (int(r["closed_at"]) - int(r["opened_at"])) if r.get("closed_at") else 0
+        h4_tr = str(sig.get("macro_h4_trend") or "") if sig else ""
+        in_ote = bool(sig.get("macro_in_ote")) if sig else False
+        has_sweep = bool(sig.get("macro_has_sweep")) if sig else False
+        if not h4_tr:
+            macro_h4_align = "UNTAGGED"
+            macro_ote_sweep = "UNTAGGED"
+        else:
+            side_u = str(r["side"]).upper()
+            want = "BULLISH" if side_u == "BUY" else "BEARISH"
+            opp = "BEARISH" if want == "BULLISH" else "BULLISH"
+            if h4_tr == want:
+                macro_h4_align = "WITH_H4"
+            elif h4_tr == opp:
+                macro_h4_align = "COUNTER_H4"
+            else:
+                macro_h4_align = "RANGING_H4"
+            macro_ote_sweep = "OTE_OR_SWEEP" if (in_ote or has_sweep) else "NO_OTE_SWEEP"
         enriched.append(
             {
                 **r,
@@ -296,6 +333,8 @@ def _collect_weekly_audit_data(
                 "r_mult": r_mult,
                 "slip": slip,
                 "dur_sec": dur,
+                "macro_h4_align": macro_h4_align,
+                "macro_ote_sweep": macro_ote_sweep,
             }
         )
 
@@ -441,6 +480,9 @@ def generate_weekly_report(
     _add_breakdown("By Layer (B1 vs B2)", lambda e: e["layer"])
     _add_breakdown("By ML Prob Gap", lambda e: e["gap_bucket"])
     _add_breakdown("By Hour (UTC)", lambda e: f"{dt.datetime.fromtimestamp(e['opened_at'], tz=dt.timezone.utc).hour:02d}:00 UTC")
+    if any(e.get("macro_h4_align") != "UNTAGGED" for e in enriched):
+        _add_breakdown("By H4 Macro Alignment (Shadow)", lambda e: e["macro_h4_align"])
+        _add_breakdown("By Fib OTE / Sweep (Shadow)", lambda e: e["macro_ote_sweep"])
 
     lines.extend(["", "## 2. Execution & Risk Diagnostics", ""])
     slips = [e["slip"] for e in enriched if e["slip"] is not None]

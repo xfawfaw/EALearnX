@@ -209,3 +209,68 @@ def test_format_weekly_audit_html_compact_and_accurate(tmp_path: Path) -> None:
     assert "+500.00 USC" in msg
     assert "Excluded 1 manual trade(s)" in msg
     assert "low-n" in msg
+
+
+def test_weekly_audit_includes_macro_shadow_breakdowns_when_tagged(tmp_path: Path) -> None:
+    db_path = tmp_path / "journal_macro.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE signals (
+            signal_id TEXT PRIMARY KEY,
+            created_at INTEGER NOT NULL,
+            bias TEXT NOT NULL,
+            order_intent TEXT NOT NULL,
+            trade_allowed INTEGER NOT NULL,
+            confluence_score INTEGER NOT NULL,
+            confidence REAL NOT NULL,
+            sentiment_score REAL NOT NULL,
+            session_name TEXT NOT NULL,
+            limit_price REAL NOT NULL,
+            sl_price REAL NOT NULL,
+            tp_price REAL NOT NULL,
+            validation_note TEXT NOT NULL,
+            macro_h4_trend TEXT NOT NULL DEFAULT '',
+            macro_d1_trend TEXT NOT NULL DEFAULT '',
+            macro_h4_pd REAL NOT NULL DEFAULT 0.5,
+            macro_in_ote INTEGER NOT NULL DEFAULT 0,
+            macro_has_sweep INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE trades (
+            ticket INTEGER PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            side TEXT NOT NULL,
+            volume REAL NOT NULL,
+            open_price REAL NOT NULL,
+            sl REAL NOT NULL,
+            tp REAL NOT NULL,
+            opened_at INTEGER NOT NULL,
+            be_applied INTEGER NOT NULL DEFAULT 0,
+            last_profit REAL NOT NULL DEFAULT 0.0,
+            closed_at INTEGER,
+            status TEXT NOT NULL DEFAULT 'OPEN',
+            signal_id TEXT NOT NULL DEFAULT '',
+            expected_price REAL NOT NULL DEFAULT 0.0
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO signals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("sig_m1", _ts(2026, 12, 7, 8, 0), "BULLISH", "MARKET_BUY", 1, 0, 0.55, 0.0, "LONDON_KILLZONE", 3700.0, 3690.0, 3725.0, "P(L)=0.55/P(S)=0.35", "BULLISH", "BULLISH", 0.25, 1, 1),
+    )
+    conn.execute(
+        "INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (201, "XAUUSDc", "BUY", 0.50, 3700.0, 3700.3, 3725.0, _ts(2026, 12, 7, 8, 1), 1, 250.0, _ts(2026, 12, 7, 8, 30), "CLOSED", "sig_m1", 3700.0),
+    )
+    conn.commit()
+    conn.close()
+
+    md = generate_weekly_report(
+        db_path=db_path,
+        start_date=dt.date(2026, 12, 7),
+        end_date=dt.date(2026, 12, 12),
+    )
+    assert "### By H4 Macro Alignment (Shadow)" in md
+    assert "| WITH_H4 |" in md
+    assert "### By Fib OTE / Sweep (Shadow)" in md
+    assert "| OTE_OR_SWEEP |" in md

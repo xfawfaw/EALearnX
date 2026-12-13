@@ -11,6 +11,8 @@ class _FakeMt5:
     TIMEFRAME_M5 = 5
     TIMEFRAME_M15 = 15
     TIMEFRAME_H1 = 16385
+    TIMEFRAME_H4 = 16388
+    TIMEFRAME_D1 = 16408
 
     def __init__(
         self,
@@ -95,6 +97,12 @@ def test_mt5_feed_timeframe_mapping():
 
     feed.fetch_closed_bars("H1", count=10)
     assert fake.calls[-1] == ("XAUUSDm", _FakeMt5.TIMEFRAME_H1, 1, 10)
+
+    feed.fetch_closed_bars("H4", count=10)
+    assert fake.calls[-1] == ("XAUUSDm", _FakeMt5.TIMEFRAME_H4, 1, 10)
+
+    feed.fetch_closed_bars("D1", count=10)
+    assert fake.calls[-1] == ("XAUUSDm", _FakeMt5.TIMEFRAME_D1, 1, 10)
 
     with pytest.raises(ValueError, match="Unsupported timeframe"):
         feed.fetch_closed_bars("M1", count=10)

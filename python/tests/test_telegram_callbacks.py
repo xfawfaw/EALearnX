@@ -1056,6 +1056,54 @@ def test_cmd_audit_replies_with_scorecard(tmp_path) -> None:
     assert "WEEKLY EA AUDIT" in reply_mock.call_args.args[0]
 
 
+def test_macro_line_in_analysis_caption_and_smc_card(tmp_path: Path) -> None:
+    from python.src.schemas import MacroContext, SmcSnapshot, TimeframeStructure
+
+    ctrl = _make_controller(tmp_path, default_mode="auto")
+    market, report = _sample_market_and_report()
+    d1_struct = TimeframeStructure(
+        timeframe="D1", trend="BULLISH", last_event="BOS_UP",
+        swing_high=3950.0, swing_low=3780.0, premium_discount_ratio=0.35,
+    )
+    h4_struct = TimeframeStructure(
+        timeframe="H4", trend="BULLISH", last_event="BOS_UP",
+        swing_high=3900.0, swing_low=3820.0, premium_discount_ratio=0.30,
+    )
+    smc_with_macro = SmcSnapshot(
+        symbol="XAUUSDm",
+        current_price=3844.0,
+        atr_h1_14=12.0,
+        h4=h4_struct,
+        h1=h4_struct,
+        m15=h4_struct,
+        d1=d1_struct,
+        macro=MacroContext(
+            d1_trend="BULLISH",
+            d1_ema_bias="BULLISH",
+            d1_pd=0.35,
+            h4_trend="BULLISH",
+            h4_pd=0.30,
+            macro_bias="BULLISH",
+            h4_ote_side="BUY_OTE",
+            h4_ote_low=3837.12,
+            h4_ote_high=3850.56,
+            h4_second_bottom=True,
+            h4_second_top=False,
+        ),
+        htf_aligned_bias="BULLISH",
+    )
+    report_with_macro = report.model_copy(update={"smc_snapshot": smc_with_macro})
+    caption = ctrl._format_analysis_caption(report_with_macro, "■ M5_INTRADAY + V3 SMC · BRIEF")
+    assert len(caption) <= 1024
+    assert "<b>MACRO</b>" in caption
+    assert "BUY_OTE" in caption
+    assert "2ndBtm" in caption
+
+    full_report = ctrl._format_report(report_with_macro, "■ FULL BRIEF")
+    assert "<b>MACRO</b>" in full_report
+    assert "D1 <code>BULLISH</code>" in full_report
+
+
 
 
 

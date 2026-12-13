@@ -498,6 +498,7 @@ class GoldAnalyst:
         market: MarketContext | None,
         ea_state: EaState | None,
         publish_allowed: bool,
+        d1_bars: list[OhlcvBar] | None = None,
     ) -> AnalysisReport:
         """Run full macro + news + sentiment + deterministic SMC + confluence pipeline."""
         if self._client is None:
@@ -505,7 +506,11 @@ class GoldAnalyst:
 
         now_utc = datetime.now(timezone.utc)
         session = evaluate_session(now_utc)
-        smc = build_smc_snapshot(market) if market is not None and market.h1_bars else None
+        smc = (
+            build_smc_snapshot(market, d1_bars=d1_bars)
+            if market is not None and market.h1_bars
+            else None
+        )
 
         events, headlines = await asyncio.gather(
             self.feeds.fetch_economic_calendar(),
@@ -603,8 +608,14 @@ class GoldAnalyst:
         self,
         market: MarketContext | None,
         ea_state: EaState | None,
+        d1_bars: list[OhlcvBar] | None = None,
     ) -> AnalysisReport:
         """Read-only macro, news & SMC briefing; never authorizes live MT5 execution."""
-        report = await self.analyze(market=market, ea_state=ea_state, publish_allowed=False)
+        report = await self.analyze(
+            market=market,
+            ea_state=ea_state,
+            publish_allowed=False,
+            d1_bars=d1_bars,
+        )
         report.signal = report.signal.model_copy(update={"trade_allowed": False})
         return report

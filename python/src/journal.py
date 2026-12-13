@@ -59,7 +59,12 @@ class TradeJournal:
                     limit_price REAL NOT NULL,
                     sl_price REAL NOT NULL,
                     tp_price REAL NOT NULL,
-                    validation_note TEXT NOT NULL
+                    validation_note TEXT NOT NULL,
+                    macro_h4_trend TEXT NOT NULL DEFAULT '',
+                    macro_d1_trend TEXT NOT NULL DEFAULT '',
+                    macro_h4_pd REAL NOT NULL DEFAULT 0.5,
+                    macro_in_ote INTEGER NOT NULL DEFAULT 0,
+                    macro_has_sweep INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS trades (
@@ -83,6 +88,11 @@ class TradeJournal:
             for col_ddl in (
                 "ALTER TABLE trades ADD COLUMN signal_id TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE trades ADD COLUMN expected_price REAL NOT NULL DEFAULT 0.0",
+                "ALTER TABLE signals ADD COLUMN macro_h4_trend TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE signals ADD COLUMN macro_d1_trend TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE signals ADD COLUMN macro_h4_pd REAL NOT NULL DEFAULT 0.5",
+                "ALTER TABLE signals ADD COLUMN macro_in_ote INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE signals ADD COLUMN macro_has_sweep INTEGER NOT NULL DEFAULT 0",
             ):
                 try:
                     conn.execute(col_ddl)
@@ -94,14 +104,28 @@ class TradeJournal:
         d = report.decision
         s = report.signal
         session_name = report.session_status.session_name if report.session_status else "UNKNOWN"
+        m = report.smc_snapshot.macro if report.smc_snapshot is not None else None
+        h4_tr = m.h4_trend if m is not None else ""
+        d1_tr = m.d1_trend if (m is not None and report.smc_snapshot is not None and report.smc_snapshot.d1 is not None) else ""
+        h4_pd = m.h4_pd if m is not None else 0.5
+        if m is not None and d.order_intent in {"MARKET_BUY", "BUY_LIMIT"}:
+            in_ote = 1 if m.h4_pd <= 0.382 else 0
+            has_sweep = 1 if m.h4_second_bottom else 0
+        elif m is not None and d.order_intent in {"MARKET_SELL", "SELL_LIMIT"}:
+            in_ote = 1 if m.h4_pd >= 0.618 else 0
+            has_sweep = 1 if m.h4_second_top else 0
+        else:
+            in_ote = 1 if (m is not None and m.h4_ote_side != "MID_RANGE") else 0
+            has_sweep = 1 if (m is not None and (m.h4_second_bottom or m.h4_second_top)) else 0
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO signals (
                     signal_id, created_at, bias, order_intent, trade_allowed,
                     confluence_score, confidence, sentiment_score, session_name,
-                    limit_price, sl_price, tp_price, validation_note
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    limit_price, sl_price, tp_price, validation_note,
+                    macro_h4_trend, macro_d1_trend, macro_h4_pd, macro_in_ote, macro_has_sweep
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     s.signal_id,
@@ -117,6 +141,11 @@ class TradeJournal:
                     s.sl_price,
                     s.tp_price,
                     report.validation_note,
+                    h4_tr,
+                    d1_tr,
+                    h4_pd,
+                    in_ote,
+                    has_sweep,
                 ),
             )
 
@@ -133,8 +162,9 @@ class TradeJournal:
                 INSERT OR REPLACE INTO signals (
                     signal_id, created_at, bias, order_intent, trade_allowed,
                     confluence_score, confidence, sentiment_score, session_name,
-                    limit_price, sl_price, tp_price, validation_note
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    limit_price, sl_price, tp_price, validation_note,
+                    macro_h4_trend, macro_d1_trend, macro_h4_pd, macro_in_ote, macro_has_sweep
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sig.signal_id,
@@ -150,6 +180,11 @@ class TradeJournal:
                     sig.sl_price,
                     sig.tp_price,
                     f"[{pred.mode}/{pred.regime}] {sig.reason}",
+                    pred.macro_h4_trend,
+                    pred.macro_d1_trend,
+                    pred.macro_h4_pd,
+                    1 if pred.macro_in_ote else 0,
+                    1 if pred.macro_has_sweep else 0,
                 ),
             )
 

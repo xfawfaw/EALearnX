@@ -50,10 +50,12 @@ from .schemas import (
     ExecutionMode,
     MarketContext,
     MlPrediction,
+    OhlcvBar,
+    SmcSnapshot,
     StrategyMode,
 )
 from .sessions import evaluate_session
-from .smc import build_smc_snapshot, format_smc_summary
+from .smc import build_smc_snapshot, df_to_ohlcv_bars, format_smc_summary
 
 logger = logging.getLogger(__name__)
 
@@ -443,6 +445,9 @@ class TelegramController:
             lines.append(
                 f"<b>SMC</b>      H4 <code>{smc.h4.trend}</code> · H1 <code>{smc.h1.trend}</code> · M15 <code>{smc.m15.trend}</code> · P/D <code>{smc.h1.premium_discount_ratio:.2f}</code>"
             )
+            macro_line = self._format_macro_line(smc)
+            if macro_line:
+                lines.append(macro_line)
         if report.hmr_blackout_active:
             lines.append(f"<b>HMR</b>      × <code>{html.escape(report.hmr_event_title or 'Active')}</code>")
 
@@ -489,6 +494,9 @@ class TelegramController:
                 f"H1 <code>{smc.h1.trend}({smc.h1.last_event})</code> · "
                 f"M15 <code>{smc.m15.trend}</code> · P/D <code>{smc.h1.premium_discount_ratio:.2f}</code>"
             )
+            macro_line = self._format_macro_line(smc)
+            if macro_line:
+                lines.append(macro_line)
         if report.hmr_blackout_active:
             lines.append(f"<b>HMR GUARD</b>  × BLACKOUT ({html.escape(report.hmr_event_title or '')})")
 
@@ -813,6 +821,30 @@ class TelegramController:
             parse_mode=ParseMode.HTML,
         )
 
+    def _fetch_d1_bars_safe(self) -> list[OhlcvBar] | None:
+        if self.ml_runner is None:
+            return None
+        try:
+            df = self.ml_runner.mt5_feed.fetch_closed_bars("D1", 70)
+            bars = df_to_ohlcv_bars(df)
+            return bars if bars else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _format_macro_line(smc: SmcSnapshot) -> str:
+        m = smc.macro
+        if m is None:
+            return ""
+        d1_part = f"D1 <code>{m.d1_trend}</code> · " if smc.d1 is not None else ""
+        sweeps: list[str] = []
+        if m.h4_second_bottom:
+            sweeps.append("2ndBtm ✓")
+        if m.h4_second_top:
+            sweeps.append("2ndTop ✓")
+        sw_part = f" · <code>{' '.join(sweeps)}</code>" if sweeps else ""
+        return f"<b>MACRO</b>    {d1_part}H4 <code>{m.h4_trend}</code> · OTE <code>{m.h4_ote_side}</code>{sw_part}"
+
     async def _send_smc_card(self, chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> None:
         session = evaluate_session()
         market = self.bridge.read_market_context()
@@ -829,15 +861,19 @@ class TelegramController:
             )
             return
 
-        smc = build_smc_snapshot(market)
+        d1_bars = await asyncio.to_thread(self._fetch_d1_bars_safe)
+        smc = build_smc_snapshot(market, d1_bars=d1_bars)
         chart_png = await asyncio.to_thread(render_analysis_chart, market, None, smc, None)
         smc_summary = html.escape(format_smc_summary(smc))
         if len(smc_summary) > 780:
             smc_summary = smc_summary[:777] + "..."
+        macro_line = self._format_macro_line(smc)
+        macro_block = f"{macro_line}\n" if macro_line else ""
         caption = (
             f"<b>■ XAUUSD SMC MAP</b>  ·  <code>{html.escape(session.session_name)}</code>\n"
             f"──────────────────\n"
             f"H4 <b>{smc.h4.trend}</b> · H1 <b>{smc.h1.trend}</b> · M15 <b>{smc.m15.trend}</b> · P/D <code>{smc.h1.premium_discount_ratio:.2f}</code>\n"
+            f"{macro_block}"
             f"<blockquote expandable>{smc_summary}</blockquote>"
         )
         if chart_png is not None:
@@ -1118,12 +1154,14 @@ class TelegramController:
 
         market = self.bridge.read_market_context()
         ea_state = self.bridge.read_ea_state()
+        d1_bars = await asyncio.to_thread(self._fetch_d1_bars_safe)
 
         try:
             report = await self.analyst.analyze(
                 market=market,
                 ea_state=ea_state,
                 publish_allowed=False,
+                d1_bars=d1_bars,
             )
             self.runtime.quota_alert_sent = False
         except Exception as exc:  # noqa: BLE001
@@ -1322,7 +1360,8 @@ class TelegramController:
                         parse_mode=ParseMode.HTML,
                     )
                 else:
-                    smc = build_smc_snapshot(mkt)
+                    d1_bars = await asyncio.to_thread(self._fetch_d1_bars_safe)
+                    smc = build_smc_snapshot(mkt, d1_bars=d1_bars)
                     await query.message.reply_text(
                         f"<b>■ SMC LEVELS</b>  ·  <code>{html.escape(sess.session_name)}</code>\n"
                         f"──────────────────\n"

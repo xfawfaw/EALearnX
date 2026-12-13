@@ -11,6 +11,7 @@ from .schemas import (
     AnchoredSetup,
     Bias,
     FvgZone,
+    MacroContext,
     MarketContext,
     OhlcvBar,
     OrderBlockZone,
@@ -315,7 +316,103 @@ def _build_anchored_limit(
     )
 
 
-def build_smc_snapshot(market: MarketContext) -> SmcSnapshot:
+def compute_macro_context(
+    h4_bars: list[OhlcvBar],
+    d1_bars: list[OhlcvBar] | None,
+    current_price: float,
+) -> MacroContext:
+    """Compute deterministic D1/H4 macro bias, Fib OTE (0.618-0.786), and H4 sweep state."""
+    if not h4_bars:
+        return MacroContext()
+
+    h4_win = h4_bars[-80:]
+    h4 = analyze_timeframe_structure(h4_win, "H4")
+    h4_span = h4.swing_high - h4.swing_low
+    h4_pd = (
+        round(max(0.0, min(1.0, (current_price - h4.swing_low) / h4_span)), 3)
+        if h4_span > 0.0
+        else h4.premium_discount_ratio
+    )
+
+    has_d1 = bool(d1_bars and len(d1_bars) >= 10)
+    d1_trend: Literal["BULLISH", "BEARISH", "RANGING"] = "RANGING"
+    d1_ema_bias: Literal["BULLISH", "BEARISH", "RANGING"] = "RANGING"
+    d1_pd = 0.5
+    if has_d1 and d1_bars is not None:
+        d1_win = d1_bars[-60:]
+        d1 = analyze_timeframe_structure(d1_win, "D1")
+        d1_trend = d1.trend
+        d1_span = d1.swing_high - d1.swing_low
+        d1_pd = (
+            round(max(0.0, min(1.0, (current_price - d1.swing_low) / d1_span)), 3)
+            if d1_span > 0.0
+            else d1.premium_discount_ratio
+        )
+        closes = pd.Series([b.c for b in d1_win], dtype=float)
+        ema21 = float(closes.ewm(span=21, adjust=False).mean().iloc[-1])
+        ema50 = float(closes.ewm(span=50, adjust=False).mean().iloc[-1])
+        last_c = d1_win[-1].c
+        if ema21 > ema50 and last_c > ema21:
+            d1_ema_bias = "BULLISH"
+        elif ema21 < ema50 and last_c < ema21:
+            d1_ema_bias = "BEARISH"
+
+    if has_d1:
+        if d1_trend == "BULLISH" and h4.trend in {"BULLISH", "RANGING"}:
+            macro_bias: Bias = "BULLISH"
+        elif d1_trend == "BEARISH" and h4.trend in {"BEARISH", "RANGING"}:
+            macro_bias = "BEARISH"
+        elif d1_trend == "RANGING" and h4.trend in {"BULLISH", "BEARISH"}:
+            macro_bias = h4.trend  # type: ignore[assignment]
+        else:
+            macro_bias = "NEUTRAL"
+    else:
+        macro_bias = h4.trend if h4.trend in {"BULLISH", "BEARISH"} else "NEUTRAL"  # type: ignore[assignment]
+
+    h4_ote_side: Literal["BUY_OTE", "SELL_OTE", "MID_RANGE"] = (
+        "BUY_OTE" if h4_pd <= 0.382 else ("SELL_OTE" if h4_pd >= 0.618 else "MID_RANGE")
+    )
+    h4_ote_low = 0.0
+    h4_ote_high = 0.0
+    if h4_span > 0.0:
+        if macro_bias == "BEARISH" or (macro_bias == "NEUTRAL" and h4_ote_side == "SELL_OTE"):
+            h4_ote_low = round(h4.swing_low + 0.618 * h4_span, 2)
+            h4_ote_high = round(h4.swing_low + 0.786 * h4_span, 2)
+        else:
+            h4_ote_low = round(h4.swing_low + 0.214 * h4_span, 2)
+            h4_ote_high = round(h4.swing_low + 0.382 * h4_span, 2)
+
+    h4_recent = h4_bars[-24:]
+    h4_second_bottom = h4.last_event == "CHOCH_UP"
+    h4_second_top = h4.last_event == "CHOCH_DOWN"
+    if len(h4_recent) >= 6:
+        prior = h4_recent[:-3]
+        prev_lo = min(b.l for b in prior)
+        prev_hi = max(b.h for b in prior)
+        if any(b.l < prev_lo and b.c > prev_lo for b in h4_recent[-3:]):
+            h4_second_bottom = True
+        if any(b.h > prev_hi and b.c < prev_hi for b in h4_recent[-3:]):
+            h4_second_top = True
+
+    return MacroContext(
+        d1_trend=d1_trend,
+        d1_ema_bias=d1_ema_bias,
+        d1_pd=d1_pd,
+        h4_trend=h4.trend,
+        h4_pd=h4_pd,
+        macro_bias=macro_bias,
+        h4_ote_side=h4_ote_side,
+        h4_ote_low=h4_ote_low,
+        h4_ote_high=h4_ote_high,
+        h4_second_bottom=h4_second_bottom,
+        h4_second_top=h4_second_top,
+    )
+
+
+def build_smc_snapshot(
+    market: MarketContext,
+    d1_bars: list[OhlcvBar] | None = None,
+) -> SmcSnapshot:
     """Build full multi-timeframe deterministic SMC snapshot from Exness bars."""
     mid_price = round((market.bid + market.ask) / 2.0, 2)
     atr = market.atr_h1_14 if market.atr_h1_14 > 0 else 8.0
@@ -323,6 +420,8 @@ def build_smc_snapshot(market: MarketContext) -> SmcSnapshot:
     h4 = analyze_timeframe_structure(market.h4_bars, "H4")
     h1 = analyze_timeframe_structure(market.h1_bars, "H1")
     m15 = analyze_timeframe_structure(market.m15_bars, "M15")
+    d1 = analyze_timeframe_structure(d1_bars[-60:], "D1") if (d1_bars and len(d1_bars) >= 10) else None
+    macro = compute_macro_context(market.h4_bars, d1_bars, mid_price) if market.h4_bars else None
 
     if h4.trend == "BULLISH" and h1.trend in {"BULLISH", "RANGING"}:
         htf_bias: Bias = "BULLISH"
@@ -359,6 +458,8 @@ def build_smc_snapshot(market: MarketContext) -> SmcSnapshot:
         h4=h4,
         h1=h1,
         m15=m15,
+        d1=d1,
+        macro=macro,
         htf_aligned_bias=htf_bias,
         bullish_obs=bull_obs,
         bearish_obs=bear_obs,
@@ -375,6 +476,21 @@ def format_smc_summary(smc: SmcSnapshot) -> str:
     """Format deterministic SMC levels concisely for LLM context & Telegram /smc."""
     lines = [
         f"SMC ({smc.symbol}) @ {smc.current_price:.2f} | H1 ATR=${smc.atr_h1_14:.2f} | HTF Bias={smc.htf_aligned_bias}",
+    ]
+    if smc.macro is not None:
+        m = smc.macro
+        d1_part = f"D1={m.d1_trend}(EMA={m.d1_ema_bias}, P/D={m.d1_pd:.2f}) | " if smc.d1 is not None else ""
+        ote_band = f"[{m.h4_ote_low:.2f}-{m.h4_ote_high:.2f}]" if m.h4_ote_high > 0.0 else ""
+        sweeps: list[str] = []
+        if m.h4_second_bottom:
+            sweeps.append("2ndBtm")
+        if m.h4_second_top:
+            sweeps.append("2ndTop")
+        sw_part = f" | Sweep={','.join(sweeps)}" if sweeps else ""
+        lines.append(
+            f"  Macro={m.macro_bias} | {d1_part}H4 OTE={m.h4_ote_side}{ote_band}{sw_part}"
+        )
+    lines.extend([
         f"  H4: {smc.h4.trend} ({smc.h4.last_event}) | Range [{smc.h4.swing_low:.2f}-{smc.h4.swing_high:.2f}] | P/D={smc.h4.premium_discount_ratio:.2f}",
         f"  H1: {smc.h1.trend} ({smc.h1.last_event}) | Range [{smc.h1.swing_low:.2f}-{smc.h1.swing_high:.2f}] | P/D={smc.h1.premium_discount_ratio:.2f}",
         f"  M15: {smc.m15.trend} ({smc.m15.last_event}) | P/D={smc.m15.premium_discount_ratio:.2f}",
@@ -383,7 +499,7 @@ def format_smc_summary(smc: SmcSnapshot) -> str:
         f"  Bullish FVGs: {', '.join(f'{z.timeframe}[{z.low:.2f}-{z.high:.2f}]' for z in smc.bullish_fvgs[:3]) or 'None'}",
         f"  Bearish FVGs: {', '.join(f'{z.timeframe}[{z.low:.2f}-{z.high:.2f}]' for z in smc.bearish_fvgs[:3]) or 'None'}",
         f"  Liquidity BSL: {', '.join(f'{x:.2f}' for x in smc.bsl_levels[:3]) or 'None'} | SSL: {', '.join(f'{x:.2f}' for x in smc.ssl_levels[:3]) or 'None'}",
-    ]
+    ])
     if smc.anchored_buy_limit:
         a = smc.anchored_buy_limit
         lines.append(

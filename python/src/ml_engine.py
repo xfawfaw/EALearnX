@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 import warnings
 from datetime import datetime, timezone
@@ -24,11 +25,12 @@ from .schemas import (
     EaSignalPayload,
     ExecutionMode,
     MlPrediction,
+    OhlcvBar,
     OrderIntent,
     StrategyMode,
 )
 from .sessions import evaluate_session
-from .smc import evaluate_smc_ml_gate
+from .smc import compute_macro_context, df_to_ohlcv_bars, evaluate_smc_ml_gate
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +53,57 @@ class MlSignalRunner:
         self.bridge = bridge
         self._bundles: dict[StrategyMode, TrainedBundle | None] = {}
         self._last_emitted_bar_ts: dict[StrategyMode, int] = {}
+        self._macro_cache: tuple[float, list[OhlcvBar], list[OhlcvBar]] | None = None
+
+    def _get_macro_shadow(
+        self,
+        close_px: float,
+        order_intent: OrderIntent,
+        h1_pd: float | None,
+        smc_factors: tuple[str, ...],
+    ) -> tuple[str, str, float, bool, bool]:
+        """Compute read-only D1/H4 macro shadow tags for journal telemetry (never alters signals)."""
+        now_mono = time.monotonic()
+        if self._macro_cache is not None and (now_mono - self._macro_cache[0]) < 900.0:
+            _, h4_bars, d1_bars = self._macro_cache
+        else:
+            h4_bars = []
+            d1_bars = []
+            try:
+                h4_bars = df_to_ohlcv_bars(self.mt5_feed.fetch_closed_bars("H4", 90))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("H4 shadow fetch skipped: %s", exc)
+            try:
+                d1_bars = df_to_ohlcv_bars(self.mt5_feed.fetch_closed_bars("D1", 70))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("D1 shadow fetch skipped: %s", exc)
+            self._macro_cache = (now_mono, h4_bars, d1_bars)
+
+        if not h4_bars:
+            return ("", "", 0.5, False, False)
+
+        macro = compute_macro_context(h4_bars, d1_bars or None, close_px)
+        if order_intent == "MARKET_BUY":
+            in_ote = (macro.h4_pd <= 0.382) or (h1_pd is not None and h1_pd <= 0.382)
+            has_sweep = macro.h4_second_bottom or any(
+                f in smc_factors for f in ("SSL_Sweep", "CHoCH_UP")
+            )
+        elif order_intent == "MARKET_SELL":
+            in_ote = (macro.h4_pd >= 0.618) or (h1_pd is not None and h1_pd >= 0.618)
+            has_sweep = macro.h4_second_top or any(
+                f in smc_factors for f in ("BSL_Sweep", "CHoCH_DOWN")
+            )
+        else:
+            in_ote = macro.h4_ote_side != "MID_RANGE"
+            has_sweep = macro.h4_second_bottom or macro.h4_second_top
+
+        return (
+            macro.h4_trend,
+            macro.d1_trend if d1_bars else "",
+            macro.h4_pd,
+            in_ote,
+            has_sweep,
+        )
 
     def get_bundle(self, mode: StrategyMode) -> TrainedBundle | None:
         """Return cached model bundle for mode, loading from disk if not yet loaded."""
@@ -143,6 +196,8 @@ class MlSignalRunner:
 
         smc_conf = 0.5
         smc_path = ""
+        smc_h1_pd: float | None = None
+        smc_factors: tuple[str, ...] = ()
         if self.settings.ml_smc_gate_enabled and (long_ok or short_ok):
             h1_df: pd.DataFrame | None = None
             try:
@@ -163,6 +218,8 @@ class MlSignalRunner:
                     long_ok = False
                 smc_conf = smc_gate.confluence_score
                 smc_path = smc_gate.path
+                smc_h1_pd = smc_gate.h1_pd
+                smc_factors = smc_gate.factors
                 alignment_notes.append(smc_gate.reason)
             elif short_ok:
                 smc_gate = evaluate_smc_ml_gate(
@@ -172,6 +229,8 @@ class MlSignalRunner:
                     short_ok = False
                 smc_conf = smc_gate.confluence_score
                 smc_path = smc_gate.path
+                smc_h1_pd = smc_gate.h1_pd
+                smc_factors = smc_gate.factors
                 alignment_notes.append(smc_gate.reason)
 
         order_intent: OrderIntent = "NONE"
@@ -225,6 +284,10 @@ class MlSignalRunner:
             *alignment_notes,
         ]
 
+        macro_h4_tr, macro_d1_tr, macro_h4_pd, macro_in_ote, macro_has_sweep = self._get_macro_shadow(
+            close_px, order_intent, smc_h1_pd, smc_factors
+        )
+
         pred = MlPrediction(
             mode=mode,
             bar_time_unix=bar_time_unix,
@@ -246,6 +309,11 @@ class MlSignalRunner:
             smc_path=smc_path,
             reason=" | ".join(reason_parts),
             verified_for_live=bool(bundle.metrics.verified_for_live),
+            macro_h4_trend=macro_h4_tr,
+            macro_d1_trend=macro_d1_tr,
+            macro_h4_pd=macro_h4_pd,
+            macro_in_ote=macro_in_ote,
+            macro_has_sweep=macro_has_sweep,
         )
         return pred, df
 

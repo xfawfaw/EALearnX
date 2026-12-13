@@ -132,6 +132,11 @@ class MlPrediction(BaseModel):
     smc_path: str = ""
     reason: str = ""
     verified_for_live: bool = False
+    macro_h4_trend: str = ""
+    macro_d1_trend: str = ""
+    macro_h4_pd: float = 0.5
+    macro_in_ote: bool = False
+    macro_has_sweep: bool = False
 
 
 class EaCommandPayload(BaseModel):
@@ -301,6 +306,22 @@ class AnchoredSetup(BaseModel):
     zone_label: str
 
 
+class MacroContext(BaseModel):
+    """Deterministic D1/H4 macro bias, Fib OTE zone, and H4 sweep/second-bottom state."""
+
+    d1_trend: Literal["BULLISH", "BEARISH", "RANGING"] = "RANGING"
+    d1_ema_bias: Literal["BULLISH", "BEARISH", "RANGING"] = "RANGING"
+    d1_pd: float = 0.5
+    h4_trend: Literal["BULLISH", "BEARISH", "RANGING"] = "RANGING"
+    h4_pd: float = 0.5
+    macro_bias: Bias = "NEUTRAL"
+    h4_ote_side: Literal["BUY_OTE", "SELL_OTE", "MID_RANGE"] = "MID_RANGE"
+    h4_ote_low: float = 0.0
+    h4_ote_high: float = 0.0
+    h4_second_bottom: bool = False
+    h4_second_top: bool = False
+
+
 class SmcSnapshot(BaseModel):
     """Deterministic Smart Money Concepts state computed from Exness bars."""
 
@@ -310,6 +331,8 @@ class SmcSnapshot(BaseModel):
     h4: TimeframeStructure
     h1: TimeframeStructure
     m15: TimeframeStructure
+    d1: TimeframeStructure | None = None
+    macro: MacroContext | None = None
     htf_aligned_bias: Bias
     bullish_obs: list[OrderBlockZone] = Field(default_factory=list)
     bearish_obs: list[OrderBlockZone] = Field(default_factory=list)

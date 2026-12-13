@@ -18,7 +18,7 @@ from python.src.schemas import EaClosedDeal, OhlcvBar
 
 logger = logging.getLogger("mt5_feed")
 
-TimeframeStr = Literal["M5", "M15", "H1"]
+TimeframeStr = Literal["M5", "M15", "H1", "H4", "D1"]
 
 
 class Mt5Feed:
@@ -28,6 +28,8 @@ class Mt5Feed:
         "M5": 5,
         "M15": 15,
         "H1": 16385,
+        "H4": 16388,
+        "D1": 16408,
     }
 
     def __init__(self, symbol: str = "XAUUSDm", mt5_module: Any | None = None) -> None:
