@@ -499,3 +499,44 @@ def test_simulate_finalized_oos_components_matches_public_wrapper() -> None:
         assert np.isclose(exp_pf, pf2, atol=1e-3)
 
 
+def test_logit_prior_calibration_preserves_spread_and_roundtrips_joblib(tmp_path) -> None:
+    import joblib
+    from python.src.ml_trainer import LogitPriorCalibratedModel, _fit_calibrated_xgb
+
+    rng = np.random.default_rng(99)
+    X_tr = rng.normal(size=(800, 8))
+    # Low-signal noisy target that historically caused Platt sigmoid collapse
+    y_tr = (0.15 * X_tr[:, 0] + rng.normal(size=800) > 0.35).astype(int)
+    X_va = rng.normal(size=(200, 8))
+    y_va = (0.15 * X_va[:, 0] + rng.normal(size=200) > 0.35).astype(int)
+
+    model = _fit_calibrated_xgb(
+        X_tr, y_tr, X_va, y_va, random_state=42, target_prior=0.45, recency_decay=1.0
+    )
+    assert isinstance(model, LogitPriorCalibratedModel)
+
+    probs = model.predict_proba(X_va)
+    assert probs.shape == (200, 2)
+    assert np.allclose(probs[:, 0] + probs[:, 1], 1.0)
+    assert float(np.std(probs[:, 1])) > 0.02
+    assert abs(float(np.mean(probs[:, 1])) - 0.45) < 0.10
+
+    out_path = tmp_path / "logit_model.joblib"
+    joblib.dump(model, out_path)
+    reloaded = joblib.load(out_path)
+    assert np.allclose(reloaded.predict_proba(X_va), probs)
+
+
+def test_effective_min_prob_gap_ny_window() -> None:
+    from datetime import datetime, timezone
+    from python.src.ml_trainer import effective_min_prob_gap
+
+    # London (08:30 UTC = 15:30 WIB) uses base gap
+    assert effective_min_prob_gap(datetime(2026, 12, 10, 8, 30, tzinfo=timezone.utc), 0.06, 0.15) == 0.06
+    # NY Overlap & Mid-NY (12:00..16:59 UTC = 19:00..23:59 WIB) uses tighter NY gap
+    assert effective_min_prob_gap(datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc), 0.06, 0.15) == 0.15
+    assert effective_min_prob_gap(datetime(2026, 12, 10, 16, 59, tzinfo=timezone.utc), 0.06, 0.15) == 0.15
+    # NY Late (17:00 UTC = 00:00 WIB) reverts to base gap
+    assert effective_min_prob_gap(datetime(2026, 12, 10, 17, 0, tzinfo=timezone.utc), 0.06, 0.15) == 0.06
+
+

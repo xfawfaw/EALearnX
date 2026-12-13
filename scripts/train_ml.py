@@ -29,7 +29,7 @@ def main() -> int:
     try:
         m15_df = feed.fetch_closed_bars("M15", settings.ml_m15_bars)
         m5_df = feed.fetch_closed_bars("M5", settings.ml_m5_bars)
-        h1_df = feed.fetch_closed_bars("H1", 2000)
+        h1_df = feed.fetch_closed_bars("H1", 3500)
     except Exception as exc:  # noqa: BLE001
         print(f"ERROR fetching MT5 history ({symbol}): {exc}", file=sys.stderr)
         return 1
@@ -40,7 +40,8 @@ def main() -> int:
     print(
         f"Finalized Rules: V3_SMC={settings.ml_smc_gate_enabled} | Th(KZ/Off)={settings.ml_killzone_threshold_floor:.2f}/{settings.ml_killzone_threshold_floor + settings.ml_off_killzone_threshold_boost:.2f} | "
         f"B2_Layer=True | Lots={settings.ml_cent_lot_min:.2f}-{settings.ml_cent_lot_max:.2f} | "
-        f"SL=${settings.ml_min_sl_usd:.2f}-${settings.ml_max_sl_usd:.2f} | PreBE_TS={settings.ml_pre_be_timestop_minutes}m"
+        f"SL=${settings.ml_tiered_min_sl_usd:.2f}/${settings.ml_min_sl_usd:.2f}-${settings.ml_max_sl_usd:.2f} | "
+        f"Gap={settings.ml_min_prob_gap:.2f}/NY={settings.ml_ny_min_prob_gap:.2f} | Decay={settings.ml_recency_decay:.1f} | PreBE_TS={settings.ml_pre_be_timestop_minutes}m"
     )
     print(f"Models output dir : {models_dir}")
     print("-" * 78)
@@ -53,6 +54,8 @@ def main() -> int:
         "require_killzone": settings.require_killzone,
         "min_sl_usd": settings.ml_min_sl_usd,
         "max_sl_usd": settings.ml_max_sl_usd,
+        "tiered_min_sl_usd": settings.ml_tiered_min_sl_usd,
+        "tiered_sl_prob_boost": settings.ml_tiered_sl_prob_boost,
         "pre_be_timestop_minutes": settings.ml_pre_be_timestop_minutes,
         "h1_df": h1_df,
         "smc_gate_enabled": settings.ml_smc_gate_enabled,
@@ -60,6 +63,9 @@ def main() -> int:
         "killzone_threshold_floor": settings.ml_killzone_threshold_floor,
         "killzone_threshold_cap": settings.ml_killzone_threshold_cap,
         "off_killzone_threshold_boost": settings.ml_off_killzone_threshold_boost,
+        "min_prob_gap": settings.ml_min_prob_gap,
+        "ny_min_prob_gap": settings.ml_ny_min_prob_gap,
+        "recency_decay": settings.ml_recency_decay,
         "b2_layering": True,
         "cent_lot_min": settings.ml_cent_lot_min,
         "cent_lot_max": settings.ml_cent_lot_max,

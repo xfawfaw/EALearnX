@@ -846,6 +846,7 @@ def test_runner_blocks_coinflip_ml_probability_gap(tmp_path) -> None:
         mt5_common_files_dir=tmp_path / "bridge",
         ml_models_dir=tmp_path / "models",
         ml_min_prob_gap=0.06,
+        ml_ny_min_prob_gap=0.15,
     )
     m15_df = _bars(350, 900)
     m5_df = _bars(500, 300)
@@ -893,15 +894,24 @@ def test_runner_blocks_coinflip_ml_probability_gap(tmp_path) -> None:
         h1_trend="BEARISH", h1_pd=0.60, m15_trend="BEARISH", m15_pd=0.55,
         factors=("BearFVG",), confluence_score=0.5,
     )
-    kz_time = datetime(2026, 11, 30, 13, 30, tzinfo=timezone.utc)
+    london_time = datetime(2026, 11, 30, 8, 30, tzinfo=timezone.utc)
+    ny_time = datetime(2026, 11, 30, 13, 30, tzinfo=timezone.utc)
 
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
-        pred_coin, _ = _runner(0.436, 0.437).predict_mode("M5_INTRADAY", now_utc=kz_time)
+        pred_coin, _ = _runner(0.436, 0.437).predict_mode("M5_INTRADAY", now_utc=london_time)
         assert pred_coin.order_intent == "NONE"
         assert "gap veto" in pred_coin.reason.lower()
 
-        pred_ok, _ = _runner(0.35, 0.45).predict_mode("M5_INTRADAY", now_utc=kz_time)
-        assert pred_ok.order_intent == "MARKET_SELL"
+        pred_lon_ok, _ = _runner(0.35, 0.45).predict_mode("M5_INTRADAY", now_utc=london_time)
+        assert pred_lon_ok.order_intent == "MARKET_SELL"
+
+        pred_ny_veto, _ = _runner(0.35, 0.45).predict_mode("M5_INTRADAY", now_utc=ny_time)
+        assert pred_ny_veto.order_intent == "NONE"
+        assert "gap veto" in pred_ny_veto.reason.lower()
+        assert "0.15" in pred_ny_veto.reason
+
+        pred_ny_ok, _ = _runner(0.30, 0.46).predict_mode("M5_INTRADAY", now_utc=ny_time)
+        assert pred_ny_ok.order_intent == "MARKET_SELL"
 
 
 def test_predict_mode_populates_macro_shadow_without_altering_execution(tmp_path) -> None:

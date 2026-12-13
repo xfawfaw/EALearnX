@@ -27,9 +27,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"hmmlearn
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.calibration import CalibratedClassifierCV
 from sklearn.dummy import DummyClassifier
-from sklearn.frozen import FrozenEstimator
 from xgboost import XGBClassifier
 
 from python.src.ml_features import FEATURE_COLUMNS, REGIME_COLUMNS, compute_features
@@ -124,6 +122,48 @@ class CalibratedModelWrapper:
         if name in ("__getstate__", "__setstate__", "model", "default_class"):
             raise AttributeError(name)
         return getattr(self.model, name)
+
+
+class LogitPriorCalibratedModel:
+    """Applies symmetric logit-prior shift on top of XGBClassifier without Platt collapse."""
+
+    def __init__(self, model: Any, logit_shift: float = 0.0) -> None:
+        self.model = model
+        self.logit_shift = float(logit_shift)
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        raw = self.model.predict_proba(X)
+        if raw.ndim != 2 or raw.shape[1] != 2:
+            raw = CalibratedModelWrapper(self.model).predict_proba(X)
+        p1 = np.clip(raw[:, 1].astype(float), 1e-5, 1.0 - 1e-5)
+        logits = np.log(p1 / (1.0 - p1)) + self.logit_shift
+        cal_p1 = 1.0 / (1.0 + np.exp(-np.clip(logits, -30.0, 30.0)))
+        return np.column_stack([1.0 - cal_p1, cal_p1])
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        probs = self.predict_proba(X)
+        return np.argmax(probs, axis=1)
+
+    def __getattr__(self, name: str) -> Any:
+        if name in ("__getstate__", "__setstate__", "model", "logit_shift"):
+            raise AttributeError(name)
+        return getattr(self.model, name)
+
+
+def effective_min_prob_gap(dt_utc: datetime, base_gap: float, ny_gap: float = 0.0) -> float:
+    """Return session-aware minimum probability gap (tighter during 19:00-00:00 WIB NY session)."""
+    utc_dt = dt_utc.astimezone(timezone.utc)
+    if ny_gap > 0.0 and 12 <= utc_dt.hour < 17:
+        return max(float(base_gap), float(ny_gap))
+    return max(0.0, float(base_gap))
+
+
+def _compute_recency_weights(n: int, decay: float) -> np.ndarray | None:
+    """Compute exponential recency sample weights exp(-decay * age) over [0..n-1]."""
+    if decay <= 0.0 or n <= 0:
+        return None
+    age = (float(n) - np.arange(n, dtype=float)) / max(1.0, float(n))
+    return np.exp(-float(decay) * age)
 
 
 @dataclass
@@ -608,6 +648,7 @@ def _simulate_finalized_oos_components(
     tiered_sl_prob_boost: float = 0.04,
     regime_labels: np.ndarray | None = None,
     min_prob_gap: float = 0.0,
+    ny_min_prob_gap: float = 0.0,
 ) -> tuple[int, int, float, float, float]:
     """Simulate finalized strategy and return (trades, win_count, gross_profit, gross_loss, net_pnl)."""
     start_idx = slice_obj.start or 0
@@ -667,7 +708,8 @@ def _simulate_finalized_oos_components(
             tiered_boost = max(0.0, float(tiered_sl_prob_boost))
 
         ts = int(ts_arr[idx])
-        sess = evaluate_session(datetime.fromtimestamp(ts, tz=timezone.utc))
+        bar_dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+        sess = evaluate_session(bar_dt)
         if (require_killzone or off_killzone_threshold_boost > 0.0 or smc_gate_enabled) and not sess.market_open:
             continue
         if require_killzone and not sess.in_killzone:
@@ -680,9 +722,10 @@ def _simulate_finalized_oos_components(
         )
         if tiered_boost > 0.0:
             eff_th = round(min(0.95, eff_th + tiered_boost), 4)
+        req_gap = effective_min_prob_gap(bar_dt, min_prob_gap, ny_min_prob_gap)
         pl, ps = float(probs_long[k]), float(probs_short[k])
-        long_ok = pl >= eff_th and pl > ps and (pl - ps) >= min_prob_gap
-        short_ok = ps >= eff_th and ps > pl and (ps - pl) >= min_prob_gap
+        long_ok = pl >= eff_th and pl > ps and (pl - ps) >= req_gap
+        short_ok = ps >= eff_th and ps > pl and (ps - pl) >= req_gap
         if htf_diff is not None:
             hd = float(htf_diff[idx])
             if long_ok and hd < 0.0:
@@ -788,6 +831,7 @@ def simulate_finalized_oos_backtest(
     tiered_sl_prob_boost: float = 0.04,
     regime_labels: np.ndarray | None = None,
     min_prob_gap: float = 0.0,
+    ny_min_prob_gap: float = 0.0,
 ) -> tuple[int, float, float, float]:
     """Simulate full finalized strategy (V3 SMC + KZ/Off-KZ threshold + Variant E + B2 Layering)."""
     trades, win_cnt, gp, gl, net_pnl = _simulate_finalized_oos_components(
@@ -816,6 +860,7 @@ def simulate_finalized_oos_backtest(
         tiered_sl_prob_boost=tiered_sl_prob_boost,
         regime_labels=regime_labels,
         min_prob_gap=min_prob_gap,
+        ny_min_prob_gap=ny_min_prob_gap,
     )
     if trades == 0:
         return 0, 0.0, 0.0, 0.0
@@ -835,6 +880,7 @@ def _evaluate_3fold_finalized_oos(
     *,
     killzone_threshold_cap: float,
     sim_kwargs: dict[str, Any],
+    recency_decay: float = 0.0,
 ) -> tuple[int, float, float, float, float]:
     """Run 3-fold purged expanding walk-forward OOS validation for large datasets (>=18k bars)."""
     n = len(features_df)
@@ -858,9 +904,28 @@ def _evaluate_3fold_finalized_oos(
         rm = RegimeModel.fit(X_regime[tr_sl], random_state=42)
         rp, rl = rm.predict_proba_causal(X_regime)
         Xf = np.column_stack([X_features, rp])
-        sp = 0.5 * (float(np.mean(y_l[tr_sl])) + float(np.mean(y_s[tr_sl])))
-        ml = _fit_calibrated_xgb(Xf[tr_sl], y_l[tr_sl], Xf[va_sl], y_l[va_sl], random_state=42, target_prior=sp)
-        ms = _fit_calibrated_xgb(Xf[tr_sl], y_s[tr_sl], Xf[va_sl], y_s[va_sl], random_state=42, target_prior=sp)
+        sw = _compute_recency_weights(tr_end, recency_decay)
+        p_l_tr = float(np.average(y_l[tr_sl], weights=sw) if sw is not None else np.mean(y_l[tr_sl]))
+        p_s_tr = float(np.average(y_s[tr_sl], weights=sw) if sw is not None else np.mean(y_s[tr_sl]))
+        sp = 0.5 * (p_l_tr + p_s_tr)
+        ml = _fit_calibrated_xgb(
+            Xf[tr_sl],
+            y_l[tr_sl],
+            Xf[va_sl],
+            y_l[va_sl],
+            random_state=42,
+            target_prior=sp,
+            recency_decay=recency_decay,
+        )
+        ms = _fit_calibrated_xgb(
+            Xf[tr_sl],
+            y_s[tr_sl],
+            Xf[va_sl],
+            y_s[va_sl],
+            random_state=42,
+            target_prior=sp,
+            recency_decay=recency_decay,
+        )
 
         fold_kwargs = dict(sim_kwargs)
         fold_kwargs["regime_labels"] = np.asarray(rl)
@@ -1006,8 +1071,9 @@ def _fit_calibrated_xgb(
     y_val: np.ndarray,
     random_state: int = 42,
     target_prior: float | None = None,
+    recency_decay: float = 0.0,
 ) -> Any:
-    """Train regularized XGBClassifier with sigmoid probability calibration and collapse guard."""
+    """Train regularized XGBClassifier with symmetric logit-prior calibration & recency weighting."""
     unique_train = np.unique(y_train)
     if len(unique_train) < 2:
         dummy = DummyClassifier(strategy="prior")
@@ -1027,41 +1093,25 @@ def _fit_calibrated_xgb(
         random_state=random_state,
         n_jobs=-1,
     )
-    xgb.fit(X_train, y_train)
+    sw = _compute_recency_weights(len(y_train), recency_decay)
+    xgb.fit(X_train, y_train, sample_weight=sw)
 
-    unique_val = np.unique(y_val)
-    if len(unique_val) < 2:
-        return CalibratedModelWrapper(xgb)
+    p_tr = float(
+        np.clip(
+            np.average(y_train, weights=sw) if sw is not None else np.mean(y_train),
+            0.05,
+            0.95,
+        )
+    )
+    if target_prior is not None:
+        p_tgt = float(np.clip(target_prior, 0.05, 0.95))
+    elif len(y_val) > 0 and len(np.unique(y_val)) >= 2:
+        p_tgt = float(np.clip(np.mean(y_val), 0.05, 0.95))
+    else:
+        p_tgt = p_tr
 
-    raw_std = float(np.std(xgb.predict_proba(X_val)[:, 1]))
-    methods = ("sigmoid",)
-    for method in methods:
-        try:
-            calibrated = CalibratedClassifierCV(
-                FrozenEstimator(xgb),
-                method=method,
-            )
-            if target_prior is not None:
-                p_va = float(np.clip(np.mean(y_val), 0.05, 0.95))
-                p_tgt = float(np.clip(target_prior, 0.10, 0.90))
-                w_va = np.where(y_val == 1, p_tgt / p_va, (1.0 - p_tgt) / (1.0 - p_va))
-                calibrated.fit(X_val, y_val, sample_weight=w_va)
-            else:
-                calibrated.fit(X_val, y_val)
-            cal_std = float(np.std(calibrated.predict_proba(X_val)[:, 1]))
-            if cal_std < 0.02 and raw_std >= 0.04:
-                logger.warning(
-                    "CalibratedClassifierCV(%s) collapsed probability spread (std=%.4f vs raw=%.4f); trying fallback.",
-                    method,
-                    cal_std,
-                    raw_std,
-                )
-                continue
-            return CalibratedModelWrapper(calibrated)
-        except Exception as e:
-            logger.warning("CalibratedClassifierCV(%s) failed: %s; trying fallback.", method, e)
-
-    return CalibratedModelWrapper(xgb)
+    shift = float(np.log(p_tgt / (1.0 - p_tgt)) - np.log(p_tr / (1.0 - p_tr)))
+    return LogitPriorCalibratedModel(xgb, logit_shift=shift)
 
 
 def _atomic_dump_joblib(obj: Any, target_path: Path) -> None:
@@ -1121,6 +1171,8 @@ def train_and_validate_mode(
     tiered_min_sl_usd: float = 0.0,
     tiered_sl_prob_boost: float = 0.04,
     min_prob_gap: float = 0.0,
+    ny_min_prob_gap: float = 0.0,
+    recency_decay: float = 0.0,
 ) -> TrainedBundle:
     """Train regime & direction models, run walk-forward OOS validation, and apply gating/rollback."""
     models_dir = Path(models_dir)
@@ -1189,7 +1241,11 @@ def train_and_validate_mode(
     full_feature_cols = list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"]
 
     # 4. Train calibrated XGBoost models with symmetric train-slice prior (prevents LONG/SHORT skew)
-    sym_prior = 0.5 * (float(np.mean(y_l[train_slice])) + float(np.mean(y_s[train_slice])))
+    tr_sw = _compute_recency_weights(train_end, recency_decay)
+    sym_prior = 0.5 * (
+        float(np.average(y_l[train_slice], weights=tr_sw) if tr_sw is not None else np.mean(y_l[train_slice]))
+        + float(np.average(y_s[train_slice], weights=tr_sw) if tr_sw is not None else np.mean(y_s[train_slice]))
+    )
     model_long = _fit_calibrated_xgb(
         X_full[train_slice],
         y_l[train_slice],
@@ -1197,6 +1253,7 @@ def train_and_validate_mode(
         y_l[val_slice],
         random_state=42,
         target_prior=sym_prior,
+        recency_decay=recency_decay,
     )
     model_short = _fit_calibrated_xgb(
         X_full[train_slice],
@@ -1205,6 +1262,7 @@ def train_and_validate_mode(
         y_s[val_slice],
         random_state=42,
         target_prior=sym_prior,
+        recency_decay=recency_decay,
     )
 
     # Construct live execution eligibility mask (KillZone, max SL volatility cap, and M5 HTF alignment)
@@ -1266,6 +1324,7 @@ def train_and_validate_mode(
             "tiered_sl_prob_boost": tiered_sl_prob_boost,
             "regime_labels": np.asarray(regime_labels),
             "min_prob_gap": min_prob_gap,
+            "ny_min_prob_gap": ny_min_prob_gap,
         }
         oos_trades, oos_wr, oos_pf, oos_net_pnl, best_th = _evaluate_3fold_finalized_oos(
             features_df,
@@ -1277,19 +1336,35 @@ def train_and_validate_mode(
             embargo,
             killzone_threshold_cap=killzone_threshold_cap,
             sim_kwargs=sim_kwargs_3f,
+            recency_decay=recency_decay,
         )
-        # Fit production models on the freshest 80% train / 20% calibration split
-        fin_tr = slice(0, int(n * 0.80))
-        fin_va = slice(min(n - 5, int(n * 0.80) + embargo), n)
+        # Fit production models on all n closed bars (no held-out Platt slice needed)
+        fin_tr = slice(0, n)
         regime_model = RegimeModel.fit(X_regime[fin_tr], random_state=42)
         fin_rp, _ = regime_model.predict_proba_causal(X_regime)
         X_fin = np.column_stack([X_features, fin_rp])
-        fin_prior = 0.5 * (float(np.mean(y_l[fin_tr])) + float(np.mean(y_s[fin_tr])))
+        fin_sw = _compute_recency_weights(n, recency_decay)
+        fin_prior = 0.5 * (
+            float(np.average(y_l[fin_tr], weights=fin_sw) if fin_sw is not None else np.mean(y_l[fin_tr]))
+            + float(np.average(y_s[fin_tr], weights=fin_sw) if fin_sw is not None else np.mean(y_s[fin_tr]))
+        )
         model_long = _fit_calibrated_xgb(
-            X_fin[fin_tr], y_l[fin_tr], X_fin[fin_va], y_l[fin_va], random_state=42, target_prior=fin_prior
+            X_fin[fin_tr],
+            y_l[fin_tr],
+            X_fin[-10:],
+            y_l[-10:],
+            random_state=42,
+            target_prior=fin_prior,
+            recency_decay=recency_decay,
         )
         model_short = _fit_calibrated_xgb(
-            X_fin[fin_tr], y_s[fin_tr], X_fin[fin_va], y_s[fin_va], random_state=42, target_prior=fin_prior
+            X_fin[fin_tr],
+            y_s[fin_tr],
+            X_fin[-10:],
+            y_s[-10:],
+            random_state=42,
+            target_prior=fin_prior,
+            recency_decay=recency_decay,
         )
     elif use_finalized:
         m15_src = df if mode == "M15_PRECISION" else (htf_df if htf_df is not None else df)
@@ -1313,6 +1388,7 @@ def train_and_validate_mode(
             "tiered_sl_prob_boost": tiered_sl_prob_boost,
             "regime_labels": np.asarray(regime_labels),
             "min_prob_gap": min_prob_gap,
+            "ny_min_prob_gap": ny_min_prob_gap,
         }
         best_th = search_best_finalized_threshold(
             features_df,

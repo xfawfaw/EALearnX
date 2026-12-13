@@ -18,7 +18,13 @@ from .bridge import Mt5Bridge
 from .config import Settings
 from .data_feeds import MarketDataFeeds, compute_hmr_blackout
 from .ml_features import FEATURE_COLUMNS, REGIME_COLUMNS, compute_features
-from .ml_trainer import MODE_SPECS, TrainedBundle, load_bundle, train_and_validate_mode
+from .ml_trainer import (
+    MODE_SPECS,
+    TrainedBundle,
+    effective_min_prob_gap,
+    load_bundle,
+    train_and_validate_mode,
+)
 from .mt5_feed import Mt5Feed
 from .schemas import (
     Bias,
@@ -173,7 +179,11 @@ class MlSignalRunner:
             else round(min(0.95, base_threshold + boost), 4)
         )
 
-        min_gap = max(0.0, float(self.settings.ml_min_prob_gap))
+        min_gap = effective_min_prob_gap(
+            now_dt,
+            float(self.settings.ml_min_prob_gap),
+            float(self.settings.ml_ny_min_prob_gap),
+        )
         long_ok = prob_long >= threshold and (prob_long - prob_short) >= min_gap and prob_long > prob_short
         short_ok = prob_short >= threshold and (prob_short - prob_long) >= min_gap and prob_short > prob_long
 
@@ -558,6 +568,8 @@ class MlSignalRunner:
                 "killzone_threshold_cap": self.settings.ml_killzone_threshold_cap,
                 "off_killzone_threshold_boost": self.settings.ml_off_killzone_threshold_boost,
                 "min_prob_gap": self.settings.ml_min_prob_gap,
+                "ny_min_prob_gap": self.settings.ml_ny_min_prob_gap,
+                "recency_decay": self.settings.ml_recency_decay,
                 "b2_layering": True,
                 "cent_lot_min": self.settings.ml_cent_lot_min,
                 "cent_lot_max": self.settings.ml_cent_lot_max,
