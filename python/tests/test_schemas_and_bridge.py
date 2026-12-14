@@ -301,3 +301,32 @@ def test_analyst_falls_back_to_next_model_on_429() -> None:
     resp = analyst._generate_with_fallback("hello")
     assert getattr(resp, "text") == "OK"
     assert calls == ["gemini-4-hydrogen", "gemini-3.8-flash"]
+
+
+def test_analyst_falls_back_on_503_and_timeout() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from python.src.analyst import GoldAnalyst
+    from python.src.data_feeds import MarketDataFeeds
+
+    settings = Settings(
+        _env_file=None,
+        gemini_api_key="dummy-key",
+        gemini_model="gemini-3.5-flash-lite",
+        gemini_fallback_models=["gemini-3.1-flash-lite", "gemini-3.8-flash"],
+    )
+    analyst = GoldAnalyst(settings=settings, feeds=MarketDataFeeds())
+    calls: list[str] = []
+
+    def fake_generate(model: str, contents: str, config=None):  # noqa: ANN001, ANN202
+        calls.append(model)
+        if model == "gemini-3.5-flash-lite":
+            raise TimeoutError("ReadTimeout: The read operation timed out")
+        if model == "gemini-3.1-flash-lite":
+            raise RuntimeError("503 UNAVAILABLE: high demand")
+        return SimpleNamespace(text="RECOVERED")
+
+    analyst._client = SimpleNamespace(models=SimpleNamespace(generate_content=MagicMock(side_effect=fake_generate)))  # type: ignore[assignment]
+    resp = analyst._generate_with_fallback("hello")
+    assert getattr(resp, "text") == "RECOVERED"
+    assert calls == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]

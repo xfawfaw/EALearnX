@@ -296,7 +296,10 @@ class GoldAnalyst:
         self.feeds = feeds
         self.journal = journal
         self._client = (
-            genai.Client(api_key=settings.gemini_api_key)
+            genai.Client(
+                api_key=settings.gemini_api_key,
+                http_options=types.HttpOptions(timeout=int(settings.gemini_timeout_seconds * 1000)),
+            )
             if settings.gemini_api_key
             else None
         )
@@ -330,8 +333,11 @@ class GoldAnalyst:
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
                 msg = str(exc)
-                if "429" in msg or "RESOURCE_EXHAUSTED" in msg or "404" in msg or "NOT_FOUND" in msg:
-                    logger.warning("Model %s unavailable (%s); trying next fallback.", model_name, msg.splitlines()[0][:120])
+                err_name = type(exc).__name__.lower()
+                is_timeout = isinstance(exc, TimeoutError) or "timeout" in err_name or "timeout" in msg.lower() or "timed out" in msg.lower()
+                fallback_tokens = ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "503", "UNAVAILABLE", "504", "DEADLINE_EXCEEDED", "500", "INTERNAL")
+                if is_timeout or any(tok in msg for tok in fallback_tokens):
+                    logger.warning("Model %s unavailable (%s); trying next fallback.", model_name, (msg.splitlines()[0][:120] if msg else type(exc).__name__))
                     continue
                 raise
         assert last_exc is not None

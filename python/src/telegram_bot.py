@@ -1437,6 +1437,7 @@ class TelegramController:
                 )
                 return
             if action == "analyze":
+                await self._safe_answer(query, "Analyzing XAUUSD...")
                 progress_msg = None
                 try:
                     progress_msg = await query.message.reply_text(

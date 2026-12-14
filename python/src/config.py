@@ -33,11 +33,12 @@ class Settings(BaseSettings):
 
     # Gemini AI
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-4-hydrogen"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_fallback_models: Annotated[list[str], NoDecode] = Field(
-        default_factory=lambda: ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+        default_factory=lambda: ["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"]
     )
     gemini_use_search_grounding: bool = False
+    gemini_timeout_seconds: float = Field(default=20.0, ge=5.0, le=120.0)
 
     # Telegram Bot
     telegram_bot_token: str = ""
@@ -131,7 +132,7 @@ class Settings(BaseSettings):
     @classmethod
     def _parse_fallback_models(cls, value: object) -> list[str]:
         if value is None or value == "":
-            return ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+            return ["gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"]
         if isinstance(value, list):
             return [str(v).strip() for v in value if str(v).strip()]
         if isinstance(value, str):
