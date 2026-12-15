@@ -1203,5 +1203,57 @@ def test_loss_only_same_side_cooldown(tmp_path) -> None:
     assert p_win is not None and p_win.trade_allowed is True
 
 
+def test_keyraid_london_trend_only_blocks_counter_and_ny() -> None:
+    from python.src.smc import evaluate_smc_ml_gate
+
+    def _df_at(rows, end_dt, step_sec):
+        end_ts = int(end_dt.timestamp())
+        start_ts = end_ts - (len(rows) - 1) * step_sec
+        return pd.DataFrame(
+            [
+                {"t": start_ts + i * step_sec, "o": r[0], "h": r[1], "l": r[2], "c": r[3], "v": 100}
+                for i, r in enumerate(rows)
+            ]
+        )
+
+    # M15 bars: flat gentle decline with NO OB/FVG/local-sweep/CHoCH, last bar wicks PDH=3711.5 and closes 3710.0
+    m15_rows = [(3708.0, 3708.5, 3707.5, 3708.2) for _ in range(31)]
+    m15_rows.append((3708.2, 3712.2, 3708.0, 3710.0))  # wicks above PDH=3711.5, closes below
+
+    # H1 bars: BEARISH structure (LH/LL) with yesterday PDH = 3711.5
+    h1_bear_closes = [
+        3700, 3705, 3710, 3704, 3696, 3688, 3680, 3686, 3692, 3695, 3690, 3682, 3674, 3665, 3640, 3646, 3650, 3652
+    ]
+    h1_bear_rows = [(c - 1.0, c + 1.5, c - 1.5, c) for c in h1_bear_closes]
+
+    # 1) NY afternoon (14:00 UTC): PDH KeyRaid must NOT trigger
+    ny_dt = datetime(2026, 12, 10, 14, 0, tzinfo=timezone.utc)
+    res_ny = evaluate_smc_ml_gate(
+        "SHORT", _df_at(m15_rows, ny_dt, 900), _df_at(h1_bear_rows, ny_dt, 3600), prob=0.50, opp_prob=0.35, atr_m15=3.0
+    )
+    assert res_ny.allowed is False
+    assert "KeyRaid" not in res_ny.factors
+
+    # 2) London (09:00 UTC) with BEARISH H1 -> inst_trend ALLOWED with KeyRaid
+    lon_dt = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+    res_lon_trend = evaluate_smc_ml_gate(
+        "SHORT", _df_at(m15_rows, lon_dt, 900), _df_at(h1_bear_rows, lon_dt, 3600), prob=0.50, opp_prob=0.35, atr_m15=3.0
+    )
+    assert res_lon_trend.allowed is True
+    assert res_lon_trend.path == "inst_trend"
+    assert "KeyRaid" in res_lon_trend.factors
+
+    # 3) London (09:00 UTC) with RANGING H1 + extreme P/D (counter-trend setup) -> KeyRaid must NOT trigger Counter-CT
+    h1_rng_rows = [(3685.0, 3700.0, 3680.0, 3686.0) for _ in range(18)]
+    m15_ct_rows = [(3685.0, 3686.0, 3684.0, 3685.5) for _ in range(30)]
+    m15_ct_rows.append((3685.5, 3699.0, 3685.0, 3698.5))
+    m15_ct_rows.append((3698.5, 3701.2, 3698.0, 3699.0))  # high P/D, wicks PDH=3700, no local M15 sweep/CHoCH
+    res_lon_ct = evaluate_smc_ml_gate(
+        "SHORT", _df_at(m15_ct_rows, lon_dt, 900), _df_at(h1_rng_rows, lon_dt, 3600), prob=0.50, opp_prob=0.35, atr_m15=3.0
+    )
+    assert res_lon_ct.allowed is False
+
+
+
 
 

@@ -693,12 +693,12 @@ def evaluate_smc_ml_gate(
 
     With-Trend path:
       H1 or M15 structure aligned + not chasing P/D (LONG <= 0.65, SHORT >= 0.35)
-      + within 0.75x M15 ATR of an unmitigated VolOB/Breaker/FVG or recent sweep/CHoCH/KeyRaid
+      + within 0.75x M15 ATR of an unmitigated VolOB/Breaker/FVG or recent sweep/CHoCH (or London 07-12 UTC KeyRaid)
       + no opposing OB/FVG headwind within 0.50x M15 ATR ahead.
 
     Counter-Trend Reversal path:
       Extreme P/D (LONG <= 0.30 H1 or <= 0.25 M15; SHORT >= 0.70 H1 or >= 0.75 M15)
-      + sweep/CHoCH + ML conviction margin >= 0.02 over opposite side.
+      + local M15 sweep/CHoCH (KeyRaid excluded) + ML conviction margin >= 0.02 over opposite side.
     """
     m15_bars = df_to_ohlcv_bars(m15_df)
     if len(m15_bars) < 20:
@@ -732,15 +732,15 @@ def evaluate_smc_ml_gate(
         h1_win if len(h1_bars) >= 10 else m15_win, m15_win[-1].t
     )
     ref_hr = datetime.fromtimestamp(m15_win[-1].t, tz=timezone.utc).hour
-    in_london_judas = 7 <= ref_hr < 13
-    long_key_raid = any(
+    in_london_judas = 7 <= ref_hr < 12
+    long_key_raid = in_london_judas and any(
         (pdl is not None and b.l <= pdl + 0.15 * atr and b.c > pdl)
-        or (in_london_judas and asia_l is not None and b.l < asia_l and b.c > asia_l)
+        or (asia_l is not None and b.l < asia_l and b.c > asia_l)
         for b in m15_win[-2:]
     )
-    short_key_raid = any(
+    short_key_raid = in_london_judas and any(
         (pdh is not None and b.h >= pdh - 0.15 * atr and b.c < pdh)
-        or (in_london_judas and asia_h is not None and b.h > asia_h and b.c < asia_h)
+        or (asia_h is not None and b.h > asia_h and b.c < asia_h)
         for b in m15_win[-2:]
     )
 
@@ -765,7 +765,8 @@ def evaluate_smc_ml_gate(
         near_ob = any(abs(px - z.high) <= near_dist or (z.low <= px <= z.high) for z in bull_obs)
         near_brk = any(abs(px - z.high) <= near_dist or (z.low <= px <= z.high) for z in bull_breakers)
         near_fvg = any(abs(px - z.high) <= near_dist or (z.low <= px <= z.high) for z in bull_fvgs)
-        sweep = recent_ssl_sweep or long_key_raid
+        local_sweep = recent_ssl_sweep
+        key_raid = long_key_raid
         choch = s_m15.last_event == "CHOCH_UP"
         trend_aligned = (s_h1.trend == "BULLISH") or (s_m15.trend == "BULLISH")
         pd_not_chasing = h1_pd <= 0.65
@@ -788,7 +789,8 @@ def evaluate_smc_ml_gate(
         near_ob = any(abs(z.low - px) <= near_dist or (z.low <= px <= z.high) for z in bear_obs)
         near_brk = any(abs(z.low - px) <= near_dist or (z.low <= px <= z.high) for z in bear_breakers)
         near_fvg = any(abs(z.low - px) <= near_dist or (z.low <= px <= z.high) for z in bear_fvgs)
-        sweep = recent_bsl_sweep or short_key_raid
+        local_sweep = recent_bsl_sweep
+        key_raid = short_key_raid
         choch = s_m15.last_event == "CHOCH_DOWN"
         trend_aligned = (s_h1.trend == "BEARISH") or (s_m15.trend == "BEARISH")
         pd_not_chasing = h1_pd >= 0.35
@@ -833,8 +835,8 @@ def evaluate_smc_ml_gate(
         else (s_h1.trend == "BULLISH" and s_m15.trend == "BULLISH")
     )
     zone_ok = near_ob or near_brk or near_fvg
-    sweep_or_choch = sweep or choch
-    reversal_trigger = sweep or choch
+    sweep_or_choch = local_sweep or key_raid or choch
+    reversal_trigger = local_sweep or choch
     v3_trend = trend_aligned and pd_not_chasing and (zone_ok or sweep_or_choch)
     v3_counter = (
         (not dual_tf_opposing)
@@ -849,7 +851,7 @@ def evaluate_smc_ml_gate(
         else (s_h1.trend == "BEARISH" and s_m15.trend == "BEARISH")
     )
     factor_pts = 0.0 if len(factors) <= 1 else (0.35 if len(factors) == 2 else 0.65)
-    align_pts = 0.35 if (dual_tf_aligned or (v3_counter and sweep)) else (0.15 if v3_counter else 0.0)
+    align_pts = 0.35 if (dual_tf_aligned or (v3_counter and local_sweep)) else (0.15 if v3_counter else 0.0)
     smc_conf = round(max(0.0, min(1.0, factor_pts + align_pts)), 3)
 
     if v3_trend:
