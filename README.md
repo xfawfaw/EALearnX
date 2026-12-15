@@ -47,15 +47,15 @@ Live **Strategy A++** runs `M5_INTRADAY` with:
 - **Flash-Spike Guard & Loss-Only Cooldown:** Blocks fresh entries on extreme **`TR >= 2.8× ATR`** flash-candle spikes (`ml_flash_spike_atr_mult = 2.8`) and enforces a **`30 min` Loss-Only Same-Side Cooldown** (`ml_loss_cooldown_minutes = 30`) after a losing or manual-close exit without delaying winning continuations.
 - **No Lagging M15 EMA Hard Veto (`ml_htf_ema_veto = False`):** `htf_ema_21_50_diff` remains an ML input feature, while directional structure gating is handled cleanly by the V3 SMC Gate.
 - **Tiered Regime-Gated SL Window & Time-Stop:** Standard window **`$8.50–$15.00`** (`th = 0.42` in Kill-Zone). Tighter **`$6.00–$8.49`** setups are allowed **only** when HMM regime `!= RANGING` (`VOLATILE`/`TRENDING`) **and** winning ML probability `>= th + 0.04` (`0.46`). Blocks `< $6.00` and `> $15.00`; closes un-BE'd underwater positions after **`30 min`** (`InpPreBeTimeStopMin = 30`).
-- **Variant E Split-TP + B2 Layering (`TP1Done`-Gated):** Closes `50%` at TP1 (`+$0.30` Break-Even lock on runner), trails the remaining `50%` runner by `1.5 × ATR`, and allows up to `4` stacked same-side layers only once existing positions have both hit TP1 (`tp1_done`) and locked Break-Even (preventing premature layering on manual early BE).
+- **Variant E Split-TP + B2 Layering (`TP1Done`-Gated):** Closes `50%` at TP1 (`0.90× ATR`, `+$0.30` Break-Even lock on runner), trails the remaining `50%` runner by `1.25 × ATR` (`M5_INTRADAY`), and allows up to `4` stacked same-side layers only once existing positions have both hit TP1 (`tp1_done`) and locked Break-Even (preventing premature layering on manual early BE).
 - **Session-Aware ML Gap Guard (`0.06` / NY `0.13`):** Requires `|P(win) - P(opp)| >= 0.06` in London & NY Late (`ml_min_prob_gap = 0.06`), tightening to **`>= 0.13`** during `12:00–17:00 UTC` (`19:00–00:00 WIB`, `ml_ny_min_prob_gap = 0.13`) to filter NY session chop while preserving high-conviction breakouts.
 - **Dynamic Equity-Scaled Cent Lots (Option A++):** Base **`0.42–0.56`** Cent lots (`60%` SMC confluence + `40%` ML edge) multiplied by `clamp(Equity / 5000.0, 0.50, 1.50)` — auto-scaling from `0.21–0.28` in drawdown, `0.42–0.56` at `5,000 USC`, up to **`0.63–0.84`** hard cap at `7,500+ USC`, capped at **`<= 9.0%` equity risk per trade** (`InpMaxRiskPerTradePct` / `ml_max_risk_per_trade_pct`) on wide stops and displayed live on MT5 (`Scale: X.XXx`) and Telegram.
 
 | Parameter | `M5_INTRADAY` (`M5 B2` — Live) | `M15_PRECISION` (`M15 B2`) |
 |---|---|---|
 | **Trigger / HTF** | `M5` closed bars + `M15` HTF features | `M15` closed bars |
-| **SL / TP1 / Layer TP1** | `1.5× ATR` / `1.5× ATR` / `1.25× ATR` | `1.5× ATR` / `1.5× ATR` / `1.25× ATR` |
-| **Runner TP2 / Trail** | `4.0× ATR` / `1.5× ATR` (`+$0.30` BE) | `5.0× ATR` / `1.5× ATR` (`+$0.30` BE) |
+| **SL / TP1 / Layer TP1** | `1.5× ATR` / `0.90× ATR` / `1.25× ATR` | `1.5× ATR` / `1.5× ATR` / `1.25× ATR` |
+| **Runner TP2 / Trail** | `6.0× ATR` / `1.25× ATR` (`+$0.30` BE) | `5.0× ATR` / `1.5× ATR` (`+$0.30` BE) |
 | **Max Hold (`H`)** | `24` bars (`2h`) | `16` bars (`4h`) |
 | **OOS Gate** | `PF >= 1.05`, `trades >= 12` | `PF >= 1.05`, `trades >= 12` |
 

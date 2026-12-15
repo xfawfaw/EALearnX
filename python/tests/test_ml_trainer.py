@@ -62,10 +62,10 @@ def test_mode_specs_constants():
     assert m5.horizon_bars == 24
     assert m5.bar_seconds == 300
     assert m5.timeframe == "M5"
-    assert m5.tp1_atr == 1.5
+    assert m5.tp1_atr == 0.90
     assert m5.layer_tp1_atr == 1.25
-    assert m5.tp2_atr == 4.0
-    assert m5.trail_atr == 1.5
+    assert m5.tp2_atr == 6.0
+    assert m5.trail_atr == 1.25
     assert m5.be_buffer_usd == 0.30
     assert m5.runner_horizon_bars == 32
 
