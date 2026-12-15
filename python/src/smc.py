@@ -570,7 +570,7 @@ def evaluate_smc_ml_gate(
 
     With-Trend path:
       H1 or M15 structure aligned + not chasing P/D (LONG <= 0.65, SHORT >= 0.35)
-      + within 1.5x ATR of an unmitigated OB/FVG or recent sweep/CHoCH.
+      + within 0.75x M15 ATR of an unmitigated OB/FVG or recent sweep/CHoCH (un-swept BSL/SSL alone does not trigger).
 
     Counter-Trend Reversal path:
       Extreme P/D (LONG <= 0.30 H1 or <= 0.25 M15; SHORT >= 0.70 H1 or >= 0.75 M15)
@@ -602,14 +602,12 @@ def evaluate_smc_ml_gate(
     bull_fvgs, bear_fvgs = find_unmitigated_fvgs(
         m15_win[-50:], "M15", px, min_gap_usd=max(0.5, atr * 0.15)
     )
-    bsl, ssl = find_liquidity_pools(m15_win[-60:], px)
-
     prev_hi = max(b.h for b in m15_win[-23:-3]) if len(m15_win) >= 24 else m15_win[-1].h
     prev_lo = min(b.l for b in m15_win[-23:-3]) if len(m15_win) >= 24 else m15_win[-1].l
     recent_bsl_sweep = any(b.h > prev_hi and b.c < prev_hi for b in m15_win[-3:])
     recent_ssl_sweep = any(b.l < prev_lo and b.c > prev_lo for b in m15_win[-3:])
 
-    near_dist = 1.5 * atr
+    near_dist = 0.75 * atr
     h1_span = s_h1.swing_high - s_h1.swing_low
     h1_pd = (
         round(max(0.0, min(1.0, (px - s_h1.swing_low) / h1_span)), 3)
@@ -623,7 +621,6 @@ def evaluate_smc_ml_gate(
     if side == "LONG":
         near_ob = any(abs(px - z.high) <= near_dist or (z.low <= px <= z.high) for z in bull_obs)
         near_fvg = any(abs(px - z.high) <= near_dist or (z.low <= px <= z.high) for z in bull_fvgs)
-        near_liq = any(abs(px - lvl) <= near_dist for lvl in ssl)
         sweep = recent_ssl_sweep
         choch = s_m15.last_event == "CHOCH_UP"
         trend_aligned = (s_h1.trend == "BULLISH") or (s_m15.trend == "BULLISH")
@@ -637,12 +634,9 @@ def evaluate_smc_ml_gate(
             factors.append("SSL_Sweep")
         if choch:
             factors.append("CHoCH_UP")
-        if near_liq:
-            factors.append("NearSSL")
     else:
         near_ob = any(abs(z.low - px) <= near_dist or (z.low <= px <= z.high) for z in bear_obs)
         near_fvg = any(abs(z.low - px) <= near_dist or (z.low <= px <= z.high) for z in bear_fvgs)
-        near_liq = any(abs(lvl - px) <= near_dist for lvl in bsl)
         sweep = recent_bsl_sweep
         choch = s_m15.last_event == "CHOCH_DOWN"
         trend_aligned = (s_h1.trend == "BEARISH") or (s_m15.trend == "BEARISH")
@@ -656,8 +650,6 @@ def evaluate_smc_ml_gate(
             factors.append("BSL_Sweep")
         if choch:
             factors.append("CHoCH_DOWN")
-        if near_liq:
-            factors.append("NearBSL")
 
     dual_tf_opposing = (
         (s_h1.trend == "BEARISH" and s_m15.trend == "BEARISH")
@@ -665,7 +657,7 @@ def evaluate_smc_ml_gate(
         else (s_h1.trend == "BULLISH" and s_m15.trend == "BULLISH")
     )
     zone_ok = near_ob or near_fvg
-    sweep_or_choch = sweep or choch or near_liq
+    sweep_or_choch = sweep or choch
     reversal_trigger = sweep or choch
     v3_trend = trend_aligned and pd_not_chasing and (zone_ok or sweep_or_choch)
     v3_counter = (

@@ -43,7 +43,7 @@ flowchart LR
 > **Recommended Active Strategy:** **`[■ M5 B2]`** (`M5_INTRADAY`, default) + **`Auto`** + **`KillZone: ON`** in Telegram. `M15_PRECISION` remains available as a secondary mode.
 
 Live **Strategy A++** runs `M5_INTRADAY` with:
-- **Live `H1 P/D` Pricing:** `evaluate_smc_ml_gate()` evaluates current closed M15 `px` inside the H1 swing range (`[swing_low, swing_high]`), eliminating 1-hour stale H1-close lockouts while keeping H1 structure strictly causal.
+- **Live `H1 P/D` & Strict `0.75× ATR` SMC Gate:** `evaluate_smc_ml_gate()` evaluates current closed M15 `px` inside the H1 swing range (`[swing_low, swing_high]`) and requires price within **`0.75× M15 ATR`** of an unmitigated OB/FVG (or recent Sweep/CHoCH; un-swept liquidity pools do not trigger entries).
 - **No Lagging M15 EMA Hard Veto (`ml_htf_ema_veto = False`):** `htf_ema_21_50_diff` remains an ML input feature, while directional structure gating is handled cleanly by the V3 SMC Gate.
 - **Tiered Regime-Gated SL Window & Time-Stop:** Standard window **`$8.50–$15.00`** (`th = 0.42` in Kill-Zone). Tighter **`$6.00–$8.49`** setups are allowed **only** when HMM regime `!= RANGING` (`VOLATILE`/`TRENDING`) **and** winning ML probability `>= th + 0.04` (`0.46`). Blocks `< $6.00` and `> $15.00`; closes un-BE'd underwater positions after **`30 min`** (`InpPreBeTimeStopMin = 30`).
 - **Variant E Split-TP + B2 Layering (`TP1Done`-Gated):** Closes `50%` at TP1 (`+$0.30` Break-Even lock on runner), trails the remaining `50%` runner by `1.5 × ATR`, and allows up to `4` stacked same-side layers only once existing positions have both hit TP1 (`tp1_done`) and locked Break-Even (preventing premature layering on manual early BE).

@@ -465,6 +465,14 @@ def test_v3_smc_gate_trend_midrange_and_counter_trend() -> None:
     assert res_trend.path == "inst_trend"
     assert res_trend.h1_pd >= 0.35  # live M15 bounce (3664.2) updates h1_pd even when H1 closed low (3652)
     assert "BearOB" in res_trend.factors
+    assert "NearBSL" not in res_trend.factors
+
+    # Mid-air entry ($3.80 below BearOB, > 0.75*3.0=$2.25 and < 1.5*3.0=$4.50) must be blocked
+    far_rows = list(trend_rows)
+    far_rows[-1] = (3661.5, 3662.0, 3660.8, 3661.0)
+    res_far = evaluate_smc_ml_gate("SHORT", _make_df(far_rows), h1_bear_df, prob=0.45, opp_prob=0.36, atr_m15=3.0)
+    assert res_far.allowed is False
+    assert res_far.path == "blocked_no_zone"
 
     # 3) Bullish HTF uptrend (HH/HL) + extreme Premium + BSL sweep at top:
     #    Dual-aligned opposing H1+M15 BULLISH blocks Counter-CT SELL;
