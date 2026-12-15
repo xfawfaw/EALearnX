@@ -1,9 +1,10 @@
 """3-State Forward-Only GaussianHMM Market Regime Classifier for XAUUSD.
 
 Fits a 3-state Gaussian Hidden Markov Model on [log_ret_1, atr_pct_14, adx_14]
-and maps states deterministically to semantic regimes:
+with deterministic quantile-seeded means and maps states to semantic regimes:
 - Highest fitted mean atr_pct_14 -> VOLATILE
-- Among remaining 2 states, higher fitted mean adx_14 -> TRENDING, remaining -> RANGING
+- Among remaining 2 states, higher fitted mean adx_14 -> TRENDING (or higher atr_pct_14
+  when |ΔADX| < 4.0 to prevent bar-shift cluster swaps), remaining -> RANGING
 
 Computes regime probabilities strictly via causal log-space forward recursion (alpha pass)
 with zero future lookahead (never backward smoothing).
@@ -101,7 +102,19 @@ class RegimeModel:
             covariance_type="full",
             n_iter=200,
             random_state=random_state,
+            init_params="st",
         )
+        q_atr = np.percentile(X_scaled[:, 1], [25, 50, 85])
+        q_adx = np.percentile(X_scaled[:, 2], [20, 50, 80])
+        hmm.means_ = np.array(
+            [
+                [0.0, float(q_atr[1]), float(q_adx[2])],  # TRENDING seed
+                [0.0, float(q_atr[0]), float(q_adx[0])],  # RANGING seed
+                [0.0, float(q_atr[2]), float(q_adx[1])],  # VOLATILE seed
+            ],
+            dtype=float,
+        )
+        hmm.covars_ = np.array([np.eye(3) * 0.25 for _ in range(3)], dtype=float)
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"hmmlearn.*")
             hmm.fit(X_scaled)
@@ -112,9 +125,11 @@ class RegimeModel:
         # 1. Highest fitted mean atr_pct_14 -> VOLATILE
         volatile_idx = int(np.argmax(unscaled_means[:, 1]))
 
-        # 2. Among remaining 2 states, higher fitted mean adx_14 -> TRENDING, remaining -> RANGING
+        # 2. Among remaining 2 states, higher ADX -> TRENDING; tie-break by ATR when |ΔADX| < 4.0
         remaining = [s for s in range(3) if s != volatile_idx]
-        if unscaled_means[remaining[0], 2] >= unscaled_means[remaining[1], 2]:
+        adx_gap = abs(float(unscaled_means[remaining[0], 2]) - float(unscaled_means[remaining[1], 2]))
+        cmp_col = 1 if adx_gap < 4.0 else 2
+        if unscaled_means[remaining[0], cmp_col] >= unscaled_means[remaining[1], cmp_col]:
             trending_idx = remaining[0]
             ranging_idx = remaining[1]
         else:

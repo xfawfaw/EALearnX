@@ -124,3 +124,43 @@ def test_model_serialization_pickle():
     probs_restored, labels_restored = restored.predict_proba_causal(X)
     np.testing.assert_allclose(probs_orig, probs_restored, atol=1e-9)
     assert labels_orig == labels_restored
+
+
+def test_regime_fit_stable_under_shift_and_atr_tiebreak():
+    """Verify quantile-seeded HMM + ATR tie-break stays consistent across bar shifts when ADX is tied (<4.0)."""
+    rng = np.random.default_rng(17)
+    n = 300
+    # Separable ATR clusters with |ΔADX| < 4.0 so tie-break picks higher ATR as TRENDING
+    ranging = np.column_stack([
+        rng.normal(0.0, 0.0003, n),
+        rng.normal(0.0006, 0.00008, n),
+        rng.normal(18.0, 1.0, n),
+    ])
+    trending = np.column_stack([
+        rng.normal(0.0008, 0.0004, n),
+        rng.normal(0.0018, 0.00012, n),
+        rng.normal(21.0, 1.0, n),
+    ])
+    volatile = np.column_stack([
+        rng.normal(0.0, 0.0020, n),
+        rng.normal(0.0034, 0.0003, n),
+        rng.normal(19.5, 1.2, n),
+    ])
+    X = np.vstack([
+        ranging[:150], trending[:150], volatile[:150],
+        ranging[150:], trending[150:], volatile[150:],
+    ])
+
+    m0 = RegimeModel.fit(X, random_state=42)
+    m3 = RegimeModel.fit(X[3:], random_state=42)
+
+    _, labels0 = m0.predict_proba_causal(X)
+    _, labels3 = m3.predict_proba_causal(X)
+
+    assert labels0[60] == "RANGING" and labels3[60] == "RANGING"
+    assert labels0[200] == "TRENDING" and labels3[200] == "TRENDING"
+    assert labels0[350] == "VOLATILE" and labels3[350] == "VOLATILE"
+
+    means0 = m0.scaler.inverse_transform(m0.hmm.means_)[list(m0.state_indices)]
+    means3 = m3.scaler.inverse_transform(m3.hmm.means_)[list(m3.state_indices)]
+    np.testing.assert_allclose(means0[:, 1:], means3[:, 1:], rtol=0.10)

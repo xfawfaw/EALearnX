@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![MetaTrader 5](https://img.shields.io/badge/MQL5-Exness_MT5-1E88E5)](mql5/Experts/EA_LearningX_Gold.mq5)
 [![ML](https://img.shields.io/badge/ML-XGBoost_%2B_HMM-FF6F00)](python/src/ml_trainer.py)
-[![Tests](https://img.shields.io/badge/Pytest-100_Passing-2EA44F)](python/tests/)
+[![Tests](https://img.shields.io/badge/Pytest-101_Passing-2EA44F)](python/tests/)
 [![Platform](https://img.shields.io/badge/OS-Windows_PowerShell-0078D6?logo=windows&logoColor=white)](scripts/start_background.ps1)
 
 [Architecture](#architecture) · [Strategy A++](#strategy-a) · [News Module](#post-news-continuation-module) · [Kill-Zones](#kill-zones--sessions) · [Weekly Audit & Alerts](#weekly-audit--proactive-alerts) · [Quickstart](#quickstart) · [Silent Background Mode](#silent-background-mode) · [Reference](#interactive-reference)
