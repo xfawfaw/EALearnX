@@ -66,6 +66,8 @@ def main() -> int:
         "min_prob_gap": settings.ml_min_prob_gap,
         "ny_min_prob_gap": settings.ml_ny_min_prob_gap,
         "recency_decay": settings.ml_recency_decay,
+        "flash_spike_atr_mult": settings.ml_flash_spike_atr_mult,
+        "loss_cooldown_minutes": settings.ml_loss_cooldown_minutes,
         "b2_layering": True,
         "cent_lot_min": settings.ml_cent_lot_min,
         "cent_lot_max": settings.ml_cent_lot_max,

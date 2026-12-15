@@ -325,7 +325,7 @@ class MlSignalRunner:
             macro_in_ote=macro_in_ote,
             macro_has_sweep=macro_has_sweep,
         )
-        return pred, df
+        return pred, features_df
 
     async def step_live_cycle(
         self,
@@ -338,7 +338,7 @@ class MlSignalRunner:
             return (None, None, False)
 
         now_dt = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        pred, _ = await asyncio.to_thread(self.predict_mode, mode, now_dt)
+        pred, feat_df = await asyncio.to_thread(self.predict_mode, mode, now_dt)
 
         if self._last_emitted_bar_ts.get(mode) == pred.bar_time_unix:
             return (pred, None, False)
@@ -408,6 +408,47 @@ class MlSignalRunner:
         _, _, spread_usd = self.mt5_feed.fetch_tick_spread()
         if spread_usd > 0.60:
             blockers.append(f"Spread ${spread_usd:.2f} > $0.60 limit")
+
+        spike_mult = float(self.settings.ml_flash_spike_atr_mult)
+        if spike_mult > 0.0 and len(feat_df) >= 2 and "atr_14" in feat_df.columns:
+            last_row = feat_df.iloc[-1]
+            prev_c = float(feat_df["c"].iloc[-2])
+            h_cur = float(last_row["h"])
+            l_cur = float(last_row["l"])
+            tr_cur = max(h_cur - l_cur, abs(h_cur - prev_c), abs(l_cur - prev_c))
+            atr_cur = max(float(last_row["atr_14"]), 0.5)
+            tr_ratio = tr_cur / atr_cur
+            if tr_ratio >= spike_mult:
+                blockers.append(f"Flash spike guard (TR {tr_ratio:.1f}x >= {spike_mult:.1f}x ATR)")
+
+        cooldown_mins = int(self.settings.ml_loss_cooldown_minutes)
+        if (
+            cooldown_mins > 0
+            and not is_pyramid_layer
+            and pred.order_intent in {"MARKET_BUY", "MARKET_SELL"}
+        ):
+            fetch_deals = getattr(self.mt5_feed, "fetch_closed_deals", None)
+            if callable(fetch_deals):
+                closed_deals, active_tickets = await asyncio.to_thread(fetch_deals, 1)
+                sig_side = "BUY" if pred.order_intent == "MARKET_BUY" else "SELL"
+                grouped: dict[int, dict[str, Any]] = {}
+                for d in closed_deals:
+                    if d.pos_id in active_tickets or d.side != sig_side:
+                        continue
+                    rec = grouped.setdefault(d.pos_id, {"pnl": 0.0, "closed_at": 0})
+                    rec["pnl"] += float(d.net_pnl)
+                    rec["closed_at"] = max(int(rec["closed_at"]), int(d.closed_at))
+                cooldown_sec = cooldown_mins * 60
+                recent_losses = [
+                    now_unix - int(rec["closed_at"])
+                    for rec in grouped.values()
+                    if float(rec["pnl"]) < 0.0 and 0 <= (now_unix - int(rec["closed_at"])) < cooldown_sec
+                ]
+                if recent_losses:
+                    mins_ago = min(recent_losses) // 60
+                    blockers.append(
+                        f"Loss-only {cooldown_mins}m same-side cooldown ({sig_side} closed {mins_ago}m ago)"
+                    )
 
         if pred.order_intent != "NONE" and pred.sl_price > 0.0 and pred.entry_price > 0.0:
             sl_dist = abs(pred.entry_price - pred.sl_price)
@@ -570,6 +611,8 @@ class MlSignalRunner:
                 "min_prob_gap": self.settings.ml_min_prob_gap,
                 "ny_min_prob_gap": self.settings.ml_ny_min_prob_gap,
                 "recency_decay": self.settings.ml_recency_decay,
+                "flash_spike_atr_mult": self.settings.ml_flash_spike_atr_mult,
+                "loss_cooldown_minutes": self.settings.ml_loss_cooldown_minutes,
                 "b2_layering": True,
                 "cent_lot_min": self.settings.ml_cent_lot_min,
                 "cent_lot_max": self.settings.ml_cent_lot_max,

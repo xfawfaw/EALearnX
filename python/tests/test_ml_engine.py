@@ -999,4 +999,209 @@ def test_predict_mode_populates_macro_shadow_without_altering_execution(tmp_path
     assert p_err.macro_h4_trend == ""
 
 
+def test_p1_smc_headwind_veto_and_breaker_block() -> None:
+    from python.src.smc import evaluate_smc_ml_gate
+
+    # 1) Opposing Headwind Veto: Bearish trend + BearOB nearby, but unmitigated Bullish FVG sits $1.00 below px (< 0.50*3.0=$1.50)
+    hw_rows: list[tuple[float, float, float, float]] = [
+        (3680.0 - i * 0.5, 3681.0 - i * 0.5, 3679.0 - i * 0.5, 3679.6 - i * 0.5)
+        for i in range(32)
+    ]
+    hw_rows[24] = (3665.0, 3667.0, 3664.8, 3666.8)  # Bearish OB [3664.8 - 3667.0]
+    hw_rows[25] = (3666.5, 3666.6, 3656.0, 3657.0)
+    hw_rows[26] = (3657.0, 3657.5, 3652.0, 3653.0)
+    hw_rows[27] = (3653.0, 3656.0, 3652.5, 3655.5)  # c0.h = 3656.0
+    hw_rows[28] = (3655.5, 3661.0, 3655.2, 3660.5)
+    hw_rows[29] = (3660.5, 3664.5, 3660.0, 3664.0)  # c2.l = 3660.0 -> Bullish FVG [3656.0 - 3660.0]
+    hw_rows[30] = (3664.0, 3664.5, 3661.0, 3661.5)
+    hw_rows[31] = (3661.5, 3662.0, 3660.8, 3661.0)  # px=3661.0 -> BullFVG $1.00 below (< $1.50)
+    h1_bear_closes = [
+        3700, 3705, 3710, 3704, 3696, 3688, 3680, 3686, 3692, 3695, 3690, 3682, 3674, 3665, 3640, 3646, 3650, 3652
+    ]
+    h1_bear_df = _make_df([(c - 1.0, c + 1.5, c - 1.5, c) for c in h1_bear_closes], step=3600)
+    res_hw = evaluate_smc_ml_gate("SHORT", _make_df(hw_rows), h1_bear_df, prob=0.48, opp_prob=0.35, atr_m15=3.0)
+    assert res_hw.allowed is False
+    assert res_hw.path == "blocked_headwind"
+    res_hw_off = evaluate_smc_ml_gate(
+        "SHORT", _make_df(hw_rows), h1_bear_df, prob=0.48, opp_prob=0.35, atr_m15=3.0, check_headwind=False
+    )
+    assert res_hw_off.path != "blocked_headwind"
+
+    # 2) Breaker Block: Broken Bearish OB below price acts as Bullish Breaker (BullBrk)
+    brk_rows: list[tuple[float, float, float, float]] = [
+        (3600.0 + i * 0.8, 3601.5 + i * 0.8, 3599.5 + i * 0.8, 3601.0 + i * 0.8)
+        for i in range(32)
+    ]
+    brk_rows[20] = (3620.0, 3622.0, 3619.5, 3621.8)  # Bearish OB [3619.5 - 3622.0]
+    brk_rows[21] = (3621.5, 3621.6, 3614.0, 3614.5)  # bearish impulse >= 0.65*3.0=1.95
+    brk_rows[22] = (3614.5, 3616.0, 3614.0, 3615.5)
+    for k in range(23, 29):
+        brk_rows[k] = (3616.0 + (k - 23) * 2.0, 3618.5 + (k - 23) * 2.0, 3615.5 + (k - 23) * 2.0, 3618.0 + (k - 23) * 2.0)
+    brk_rows[29] = (3628.0, 3628.5, 3624.0, 3624.5)
+    brk_rows[30] = (3624.5, 3625.0, 3622.2, 3623.0)
+    brk_rows[31] = (3623.0, 3623.8, 3622.1, 3622.5)  # px=3622.5, $0.50 above Bullish Breaker [3619.5-3622.0]
+    h1_bull_closes = [
+        3580, 3588, 3595, 3590, 3585, 3594, 3604, 3615, 3608, 3602, 3614, 3628, 3642, 3652, 3660, 3620, 3622, 3623
+    ]
+    h1_bull_df = _make_df([(c - 1.0, c + 1.5, c - 1.5, c) for c in h1_bull_closes], step=3600)
+    res_brk = evaluate_smc_ml_gate("LONG", _make_df(brk_rows), h1_bull_df, prob=0.48, opp_prob=0.35, atr_m15=3.0)
+    assert res_brk.allowed is True
+    assert "BullBrk" in res_brk.factors
+
+
+def test_p0b_flash_spike_guard_blocks_extreme_tr(tmp_path) -> None:
+    import asyncio
+    from unittest.mock import patch
+    from python.src.bridge import Mt5Bridge
+    from python.src.config import Settings
+    from python.src.ml_engine import MlSignalRunner
+    from python.src.ml_features import FEATURE_COLUMNS, REGIME_COLUMNS, compute_features
+    from python.src.ml_regime import RegimeModel
+    from python.src.ml_trainer import TrainedBundle
+    from python.src.schemas import MlMetricsSummary
+    from python.src.smc import SmcMlGateResult
+
+    m5_df = _bars(900, 300)
+    m5_df.iloc[-1, m5_df.columns.get_loc("h")] = float(m5_df.iloc[-1]["c"]) + 80.0
+    m5_df.iloc[-1, m5_df.columns.get_loc("l")] = float(m5_df.iloc[-1]["c"]) - 80.0
+    m15_df = _bars(700, 900)
+    feats = compute_features(m5_df, htf_df=m15_df)
+    reg = RegimeModel.fit(feats[list(REGIME_COLUMNS)].to_numpy(dtype=float))
+
+    class _ConstProb:
+        def __init__(self, p: float) -> None:
+            self.p = p
+
+        def predict_proba(self, X):
+            return np.tile([1.0 - self.p, self.p], (len(X), 1))
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        ml_flash_spike_atr_mult=2.8,
+        ml_loss_cooldown_minutes=0,
+    )
+    bundle = TrainedBundle(
+        mode="M5_INTRADAY",
+        feature_cols=list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"],
+        regime_model=reg,
+        xgb_long=_ConstProb(0.55),
+        xgb_short=_ConstProb(0.30),
+        threshold=0.41,
+        metrics=MlMetricsSummary(
+            mode="M5_INTRADAY",
+            trained_at_unix=1795816809,
+            oos_trades=30,
+            oos_win_rate=0.65,
+            oos_profit_factor=2.0,
+            oos_net_pnl_usd=1000.0,
+            chosen_threshold=0.41,
+            verified_for_live=True,
+        ),
+    )
+    runner = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
+    runner._bundles["M5_INTRADAY"] = bundle
+    pass_gate = SmcMlGateResult(
+        allowed=True, path="inst_trend", reason="SMC OK [Trend]: test",
+        h1_trend="BULLISH", h1_pd=0.35, m15_trend="BULLISH", m15_pd=0.35,
+        factors=("BullOB",), confluence_score=0.70,
+    )
+    kz_time = datetime(2026, 11, 30, 8, 30, tzinfo=timezone.utc)
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
+        _, payload, emitted = asyncio.run(runner.step_live_cycle("M5_INTRADAY", "auto", now_utc=kz_time))
+    assert emitted is True
+    assert payload is not None
+    assert payload.trade_allowed is False
+    assert "Flash spike guard" in payload.reason
+
+
+def test_loss_only_same_side_cooldown(tmp_path) -> None:
+    import asyncio
+    from unittest.mock import patch
+    from python.src.bridge import Mt5Bridge
+    from python.src.config import Settings
+    from python.src.ml_engine import MlSignalRunner
+    from python.src.ml_features import FEATURE_COLUMNS, REGIME_COLUMNS, compute_features
+    from python.src.ml_regime import RegimeModel
+    from python.src.ml_trainer import TrainedBundle
+    from python.src.schemas import EaClosedDeal, MlMetricsSummary
+    from python.src.smc import SmcMlGateResult
+
+    class _DealsFeed(_FakeFeed):
+        def __init__(self, m15_df, m5_df, deals):
+            super().__init__(m15_df, m5_df)
+            self._deals = deals
+
+        def fetch_closed_deals(self, days: int | None = None):
+            return self._deals, set()
+
+    m5_df = _bars(900, 300)
+    m15_df = _bars(700, 900)
+    feats = compute_features(m5_df, htf_df=m15_df)
+    reg = RegimeModel.fit(feats[list(REGIME_COLUMNS)].to_numpy(dtype=float))
+
+    class _ConstProb:
+        def __init__(self, p: float) -> None:
+            self.p = p
+
+        def predict_proba(self, X):
+            return np.tile([1.0 - self.p, self.p], (len(X), 1))
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        ml_flash_spike_atr_mult=0.0,
+        ml_loss_cooldown_minutes=30,
+        ml_min_sl_usd=0.0,
+    )
+    bundle = TrainedBundle(
+        mode="M5_INTRADAY",
+        feature_cols=list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"],
+        regime_model=reg,
+        xgb_long=_ConstProb(0.55),
+        xgb_short=_ConstProb(0.30),
+        threshold=0.41,
+        metrics=MlMetricsSummary(
+            mode="M5_INTRADAY",
+            trained_at_unix=1795816809,
+            oos_trades=30,
+            oos_win_rate=0.65,
+            oos_profit_factor=2.0,
+            oos_net_pnl_usd=1000.0,
+            chosen_threshold=0.41,
+            verified_for_live=True,
+        ),
+    )
+    kz_time = datetime(2026, 11, 30, 8, 30, tzinfo=timezone.utc)
+    now_unix = int(kz_time.timestamp())
+    pass_gate = SmcMlGateResult(
+        allowed=True, path="inst_trend", reason="SMC OK [Trend]: test",
+        h1_trend="BULLISH", h1_pd=0.35, m15_trend="BULLISH", m15_pd=0.35,
+        factors=("BullOB",), confluence_score=0.70,
+    )
+
+    # 1) Recent BUY loss (5m ago) blocks MARKET_BUY
+    loss_deals = [EaClosedDeal(pos_id=101, side="BUY", volume=0.50, close_price=3650.0, net_pnl=-250.0, closed_at=now_unix - 300)]
+    r_loss = MlSignalRunner(settings, _DealsFeed(m15_df, m5_df, loss_deals), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
+    r_loss._bundles["M5_INTRADAY"] = bundle
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
+        _, p_loss, _ = asyncio.run(r_loss.step_live_cycle("M5_INTRADAY", "auto", now_utc=kz_time))
+    assert p_loss is not None and p_loss.trade_allowed is False
+    assert "Loss-only 30m same-side cooldown" in p_loss.reason
+
+    # 2) Recent BUY win (5m ago) OR opposite-side SELL loss does NOT block MARKET_BUY
+    win_and_opp_deals = [
+        EaClosedDeal(pos_id=102, side="BUY", volume=0.50, close_price=3660.0, net_pnl=+400.0, closed_at=now_unix - 300),
+        EaClosedDeal(pos_id=103, side="SELL", volume=0.50, close_price=3655.0, net_pnl=-200.0, closed_at=now_unix - 180),
+    ]
+    r_win = MlSignalRunner(settings, _DealsFeed(m15_df, m5_df, win_and_opp_deals), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
+    r_win._bundles["M5_INTRADAY"] = bundle
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
+        _, p_win, _ = asyncio.run(r_win.step_live_cycle("M5_INTRADAY", "auto", now_utc=kz_time))
+    assert p_win is not None and p_win.trade_allowed is True
+
+
+
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Literal
 
 import pandas as pd
@@ -558,6 +559,126 @@ def _wilder_atr_14(bars: list[OhlcvBar]) -> float:
     return max(atr, 0.5)
 
 
+def _find_volumetric_obs_and_breakers(
+    bars: list[OhlcvBar],
+    timeframe: str,
+    current_price: float,
+    atr: float,
+    min_rvol: float = 1.10,
+) -> tuple[list[OrderBlockZone], list[OrderBlockZone], list[OrderBlockZone], list[OrderBlockZone]]:
+    """Detect volume/displacement-validated OBs and polarity-flipped Breaker Blocks."""
+    bull_obs: list[OrderBlockZone] = []
+    bear_obs: list[OrderBlockZone] = []
+    bull_breakers: list[OrderBlockZone] = []
+    bear_breakers: list[OrderBlockZone] = []
+    n = len(bars)
+    if n < 5:
+        return bull_obs, bear_obs, bull_breakers, bear_breakers
+
+    min_impulse = max(1.0, atr * 0.65)
+    vols = [float(b.v) for b in bars]
+    avg_vol = (sum(vols) / len(vols)) if vols else 0.0
+    check_vol = avg_vol > 0.0 and (max(vols) > min(vols))
+
+    for i in range(1, n - 2):
+        ob_bar = bars[i]
+        imp1 = bars[i + 1]
+        imp2 = bars[i + 2]
+        if check_vol and float(imp1.v) < min_rvol * avg_vol:
+            continue
+
+        # Bullish OB -> Bearish Breaker on mitigation
+        if ob_bar.c < ob_bar.o:
+            move_up = max(imp1.c, imp2.c) - ob_bar.h
+            if move_up >= min_impulse and imp1.c > imp1.o:
+                mitigated = any(bars[k].c < ob_bar.l for k in range(i + 2, n))
+                if not mitigated and ob_bar.h < current_price:
+                    bull_obs.append(
+                        OrderBlockZone(
+                            direction="BULLISH",
+                            low=round(ob_bar.l, 2),
+                            high=round(ob_bar.h, 2),
+                            entry_optimal=round((ob_bar.h + ob_bar.l) * 0.5 + (ob_bar.h - ob_bar.l) * 0.25, 2),
+                            timeframe=timeframe,
+                        )
+                    )
+                elif mitigated and ob_bar.l > current_price:
+                    bear_breakers.append(
+                        OrderBlockZone(
+                            direction="BEARISH",
+                            low=round(ob_bar.l, 2),
+                            high=round(ob_bar.h, 2),
+                            entry_optimal=round((ob_bar.h + ob_bar.l) * 0.5 - (ob_bar.h - ob_bar.l) * 0.25, 2),
+                            timeframe=timeframe,
+                        )
+                    )
+
+        # Bearish OB -> Bullish Breaker on mitigation
+        if ob_bar.c > ob_bar.o:
+            move_down = ob_bar.l - min(imp1.c, imp2.c)
+            if move_down >= min_impulse and imp1.c < imp1.o:
+                mitigated = any(bars[k].c > ob_bar.h for k in range(i + 2, n))
+                if not mitigated and ob_bar.l > current_price:
+                    bear_obs.append(
+                        OrderBlockZone(
+                            direction="BEARISH",
+                            low=round(ob_bar.l, 2),
+                            high=round(ob_bar.h, 2),
+                            entry_optimal=round((ob_bar.h + ob_bar.l) * 0.5 - (ob_bar.h - ob_bar.l) * 0.25, 2),
+                            timeframe=timeframe,
+                        )
+                    )
+                elif mitigated and ob_bar.h < current_price:
+                    bull_breakers.append(
+                        OrderBlockZone(
+                            direction="BULLISH",
+                            low=round(ob_bar.l, 2),
+                            high=round(ob_bar.h, 2),
+                            entry_optimal=round((ob_bar.h + ob_bar.l) * 0.5 + (ob_bar.h - ob_bar.l) * 0.25, 2),
+                            timeframe=timeframe,
+                        )
+                    )
+
+    bull_obs.sort(key=lambda z: abs(current_price - z.high))
+    bear_obs.sort(key=lambda z: abs(z.low - current_price))
+    bull_breakers.sort(key=lambda z: abs(current_price - z.high))
+    bear_breakers.sort(key=lambda z: abs(z.low - current_price))
+    return bull_obs[:4], bear_obs[:4], bull_breakers[:4], bear_breakers[:4]
+
+
+def _compute_key_levels(
+    bars: list[OhlcvBar],
+    ref_ts: int,
+) -> tuple[float | None, float | None, float | None, float | None]:
+    """Compute causal PDH/PDL and current-day Asian High/Low (00:00-07:00 UTC) from closed bars."""
+    if not bars or ref_ts <= 0:
+        return None, None, None, None
+    cur_date = datetime.fromtimestamp(ref_ts, tz=timezone.utc).date()
+    prev_dates = [
+        datetime.fromtimestamp(b.t, tz=timezone.utc).date()
+        for b in bars
+        if datetime.fromtimestamp(b.t, tz=timezone.utc).date() < cur_date
+    ]
+    pdh: float | None = None
+    pdl: float | None = None
+    if prev_dates:
+        prev_day = max(prev_dates)
+        prev_bars = [b for b in bars if datetime.fromtimestamp(b.t, tz=timezone.utc).date() == prev_day]
+        if prev_bars:
+            pdh = max(b.h for b in prev_bars)
+            pdl = min(b.l for b in prev_bars)
+
+    asia_bars = [
+        b
+        for b in bars
+        if datetime.fromtimestamp(b.t, tz=timezone.utc).date() == cur_date
+        and datetime.fromtimestamp(b.t, tz=timezone.utc).hour < 7
+    ]
+    asia_h = max(b.h for b in asia_bars) if asia_bars else None
+    asia_l = min(b.l for b in asia_bars) if asia_bars else None
+    return pdh, pdl, asia_h, asia_l
+
+
 def evaluate_smc_ml_gate(
     side: Literal["LONG", "SHORT"],
     m15_df: pd.DataFrame,
@@ -565,16 +686,19 @@ def evaluate_smc_ml_gate(
     prob: float,
     opp_prob: float,
     atr_m15: float | None = None,
+    check_headwind: bool = True,
+    headwind_atr_mult: float = 0.50,
 ) -> SmcMlGateResult:
     """Evaluate V3 Institutional SMC/ICT gate (with-trend zone or high-confluence counter-trend).
 
     With-Trend path:
       H1 or M15 structure aligned + not chasing P/D (LONG <= 0.65, SHORT >= 0.35)
-      + within 0.75x M15 ATR of an unmitigated OB/FVG or recent sweep/CHoCH (un-swept BSL/SSL alone does not trigger).
+      + within 0.75x M15 ATR of an unmitigated VolOB/Breaker/FVG or recent sweep/CHoCH/KeyRaid
+      + no opposing OB/FVG headwind within 0.50x M15 ATR ahead.
 
     Counter-Trend Reversal path:
       Extreme P/D (LONG <= 0.30 H1 or <= 0.25 M15; SHORT >= 0.70 H1 or >= 0.75 M15)
-      + OB/FVG or sweep/CHoCH + ML conviction margin >= 0.02 over opposite side.
+      + sweep/CHoCH + ML conviction margin >= 0.02 over opposite side.
     """
     m15_bars = df_to_ohlcv_bars(m15_df)
     if len(m15_bars) < 20:
@@ -598,10 +722,28 @@ def evaluate_smc_ml_gate(
     s_m15 = analyze_timeframe_structure(m15_win, "M15")
     s_h1 = analyze_timeframe_structure(h1_win, "H1") if len(h1_bars) >= 10 else s_m15
 
-    bull_obs, bear_obs = find_order_blocks(m15_win[-50:], "M15", px, atr)
+    bull_obs, bear_obs, bull_breakers, bear_breakers = _find_volumetric_obs_and_breakers(
+        m15_win[-50:], "M15", px, atr
+    )
     bull_fvgs, bear_fvgs = find_unmitigated_fvgs(
         m15_win[-50:], "M15", px, min_gap_usd=max(0.5, atr * 0.15)
     )
+    pdh, pdl, asia_h, asia_l = _compute_key_levels(
+        h1_win if len(h1_bars) >= 10 else m15_win, m15_win[-1].t
+    )
+    ref_hr = datetime.fromtimestamp(m15_win[-1].t, tz=timezone.utc).hour
+    in_london_judas = 7 <= ref_hr < 13
+    long_key_raid = any(
+        (pdl is not None and b.l <= pdl + 0.15 * atr and b.c > pdl)
+        or (in_london_judas and asia_l is not None and b.l < asia_l and b.c > asia_l)
+        for b in m15_win[-2:]
+    )
+    short_key_raid = any(
+        (pdh is not None and b.h >= pdh - 0.15 * atr and b.c < pdh)
+        or (in_london_judas and asia_h is not None and b.h > asia_h and b.c < asia_h)
+        for b in m15_win[-2:]
+    )
+
     prev_hi = max(b.h for b in m15_win[-23:-3]) if len(m15_win) >= 24 else m15_win[-1].h
     prev_lo = min(b.l for b in m15_win[-23:-3]) if len(m15_win) >= 24 else m15_win[-1].l
     recent_bsl_sweep = any(b.h > prev_hi and b.c < prev_hi for b in m15_win[-3:])
@@ -618,45 +760,79 @@ def evaluate_smc_ml_gate(
     margin = prob - opp_prob
 
     factors: list[str] = []
+    opp_headwind_dist: float | None = None
     if side == "LONG":
         near_ob = any(abs(px - z.high) <= near_dist or (z.low <= px <= z.high) for z in bull_obs)
+        near_brk = any(abs(px - z.high) <= near_dist or (z.low <= px <= z.high) for z in bull_breakers)
         near_fvg = any(abs(px - z.high) <= near_dist or (z.low <= px <= z.high) for z in bull_fvgs)
-        sweep = recent_ssl_sweep
+        sweep = recent_ssl_sweep or long_key_raid
         choch = s_m15.last_event == "CHOCH_UP"
         trend_aligned = (s_h1.trend == "BULLISH") or (s_m15.trend == "BULLISH")
         pd_not_chasing = h1_pd <= 0.65
         pd_extreme = (h1_pd <= 0.30) or (m15_pd <= 0.25)
+        opp_dists = [z.low - px for z in (*bear_obs, *bear_fvgs) if z.low >= px]
+        opp_headwind_dist = min(opp_dists) if opp_dists else None
         if near_ob:
             factors.append("BullOB")
+        if near_brk:
+            factors.append("BullBrk")
         if near_fvg:
             factors.append("BullFVG")
-        if sweep:
+        if recent_ssl_sweep:
             factors.append("SSL_Sweep")
+        if long_key_raid:
+            factors.append("KeyRaid")
         if choch:
             factors.append("CHoCH_UP")
     else:
         near_ob = any(abs(z.low - px) <= near_dist or (z.low <= px <= z.high) for z in bear_obs)
+        near_brk = any(abs(z.low - px) <= near_dist or (z.low <= px <= z.high) for z in bear_breakers)
         near_fvg = any(abs(z.low - px) <= near_dist or (z.low <= px <= z.high) for z in bear_fvgs)
-        sweep = recent_bsl_sweep
+        sweep = recent_bsl_sweep or short_key_raid
         choch = s_m15.last_event == "CHOCH_DOWN"
         trend_aligned = (s_h1.trend == "BEARISH") or (s_m15.trend == "BEARISH")
         pd_not_chasing = h1_pd >= 0.35
         pd_extreme = (h1_pd >= 0.70) or (m15_pd >= 0.75)
+        opp_dists = [px - z.high for z in (*bull_obs, *bull_fvgs) if z.high <= px]
+        opp_headwind_dist = min(opp_dists) if opp_dists else None
         if near_ob:
             factors.append("BearOB")
+        if near_brk:
+            factors.append("BearBrk")
         if near_fvg:
             factors.append("BearFVG")
-        if sweep:
+        if recent_bsl_sweep:
             factors.append("BSL_Sweep")
+        if short_key_raid:
+            factors.append("KeyRaid")
         if choch:
             factors.append("CHoCH_DOWN")
+
+    struct_tag = f"H1={s_h1.trend}(P/D={h1_pd:.2f}) M15={s_m15.trend}(P/D={m15_pd:.2f})"
+    if (
+        check_headwind
+        and headwind_atr_mult > 0.0
+        and opp_headwind_dist is not None
+        and opp_headwind_dist <= headwind_atr_mult * atr
+    ):
+        opp_label = "BearOB/FVG" if side == "LONG" else "BullOB/FVG"
+        return SmcMlGateResult(
+            allowed=False,
+            path="blocked_headwind",
+            reason=f"SMC Veto [blocked_headwind]: opposing {opp_label} ${opp_headwind_dist:.2f} ahead ({struct_tag})",
+            h1_trend=s_h1.trend,
+            h1_pd=h1_pd,
+            m15_trend=s_m15.trend,
+            m15_pd=m15_pd,
+            factors=tuple(factors),
+        )
 
     dual_tf_opposing = (
         (s_h1.trend == "BEARISH" and s_m15.trend == "BEARISH")
         if side == "LONG"
         else (s_h1.trend == "BULLISH" and s_m15.trend == "BULLISH")
     )
-    zone_ok = near_ob or near_fvg
+    zone_ok = near_ob or near_brk or near_fvg
     sweep_or_choch = sweep or choch
     reversal_trigger = sweep or choch
     v3_trend = trend_aligned and pd_not_chasing and (zone_ok or sweep_or_choch)
@@ -667,7 +843,6 @@ def evaluate_smc_ml_gate(
         and (margin >= 0.02)
     )
 
-    struct_tag = f"H1={s_h1.trend}(P/D={h1_pd:.2f}) M15={s_m15.trend}(P/D={m15_pd:.2f})"
     dual_tf_aligned = (
         (s_h1.trend == "BULLISH" and s_m15.trend == "BULLISH")
         if side == "LONG"

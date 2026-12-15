@@ -649,6 +649,8 @@ def _simulate_finalized_oos_components(
     regime_labels: np.ndarray | None = None,
     min_prob_gap: float = 0.0,
     ny_min_prob_gap: float = 0.0,
+    flash_spike_atr_mult: float = 0.0,
+    loss_cooldown_minutes: int = 0,
 ) -> tuple[int, int, float, float, float]:
     """Simulate finalized strategy and return (trades, win_count, gross_profit, gross_loss, net_pnl)."""
     start_idx = slice_obj.start or 0
@@ -684,15 +686,36 @@ def _simulate_finalized_oos_components(
         if pre_be_timestop_minutes > 0
         else 0
     )
+    loss_cooldown_bars = (
+        max(1, round((loss_cooldown_minutes * 60) / spec.bar_seconds))
+        if loss_cooldown_minutes > 0
+        else 0
+    )
+    prev_closes = np.concatenate([[closes[0]], closes[:-1]]) if len(closes) > 0 else closes
+    tr_arr = np.maximum(
+        highs - lows,
+        np.maximum(np.abs(highs - prev_closes), np.abs(lows - prev_closes)),
+    )
+    tr_ratio = tr_arr / atrs
+    last_loss_exit_idx: dict[str, int] = {"LONG": -999999, "SHORT": -999999}
     open_positions: list[dict[str, Any]] = []
     trade_pnls: list[float] = []
 
     for k in range(n_seg):
         idx = start_idx + k
-        open_positions = [p for p in open_positions if idx < p["exit_idx"]]
+        still_open: list[dict[str, Any]] = []
+        for p in open_positions:
+            if idx >= p["exit_idx"]:
+                if float(p["pnl"]) < 0.0:
+                    last_loss_exit_idx[p["side"]] = max(last_loss_exit_idx[p["side"]], int(p["exit_idx"]))
+            else:
+                still_open.append(p)
+        open_positions = still_open
         if len(open_positions) >= (4 if b2_layering else 1):
             continue
         if b2_layering and any(p["be_idx"] is None or idx < p["be_idx"] for p in open_positions):
+            continue
+        if flash_spike_atr_mult > 0.0 and float(tr_ratio[idx]) >= flash_spike_atr_mult:
             continue
 
         sl_dist = spec.sl_atr * float(atrs[idx])
@@ -742,6 +765,8 @@ def _simulate_finalized_oos_components(
                 continue
             if not sess.in_killzone:
                 continue
+        elif loss_cooldown_bars > 0 and (idx - last_loss_exit_idx[side_str]) < loss_cooldown_bars:
+            continue
 
         wp, op = (pl, ps) if take_long else (ps, pl)
         smc_conf = 0.5
@@ -759,7 +784,15 @@ def _simulate_finalized_oos_components(
                 h1_end = int(np.searchsorted(h1_times, ts - 2700, side="right"))
                 if h1_end >= 10:
                     h1_win = h1_df.iloc[max(0, h1_end - 80) : h1_end]  # type: ignore[union-attr]
-            gate = evaluate_smc_ml_gate(side_str, m15_win, h1_win, wp, op, atr_m15=atr_m15)
+            gate = evaluate_smc_ml_gate(
+                side_str,
+                m15_win,
+                h1_win,
+                wp,
+                op,
+                atr_m15=atr_m15,
+                check_headwind=not bool(open_positions),
+            )
             if not gate.allowed:
                 continue
             if open_positions and gate.path != "inst_trend":
@@ -791,7 +824,7 @@ def _simulate_finalized_oos_components(
             pre_be_timeout_bars=pre_be_timeout_bars,
         )
         trade_pnls.append(pnl)
-        open_positions.append({"side": side_str, "be_idx": be_idx, "exit_idx": exit_idx})
+        open_positions.append({"side": side_str, "be_idx": be_idx, "exit_idx": exit_idx, "pnl": pnl})
 
     trades = len(trade_pnls)
     if trades == 0:
@@ -832,6 +865,8 @@ def simulate_finalized_oos_backtest(
     regime_labels: np.ndarray | None = None,
     min_prob_gap: float = 0.0,
     ny_min_prob_gap: float = 0.0,
+    flash_spike_atr_mult: float = 0.0,
+    loss_cooldown_minutes: int = 0,
 ) -> tuple[int, float, float, float]:
     """Simulate full finalized strategy (V3 SMC + KZ/Off-KZ threshold + Variant E + B2 Layering)."""
     trades, win_cnt, gp, gl, net_pnl = _simulate_finalized_oos_components(
@@ -861,6 +896,8 @@ def simulate_finalized_oos_backtest(
         regime_labels=regime_labels,
         min_prob_gap=min_prob_gap,
         ny_min_prob_gap=ny_min_prob_gap,
+        flash_spike_atr_mult=flash_spike_atr_mult,
+        loss_cooldown_minutes=loss_cooldown_minutes,
     )
     if trades == 0:
         return 0, 0.0, 0.0, 0.0
@@ -1173,6 +1210,8 @@ def train_and_validate_mode(
     min_prob_gap: float = 0.0,
     ny_min_prob_gap: float = 0.0,
     recency_decay: float = 0.0,
+    flash_spike_atr_mult: float = 0.0,
+    loss_cooldown_minutes: int = 0,
 ) -> TrainedBundle:
     """Train regime & direction models, run walk-forward OOS validation, and apply gating/rollback."""
     models_dir = Path(models_dir)
@@ -1325,6 +1364,8 @@ def train_and_validate_mode(
             "regime_labels": np.asarray(regime_labels),
             "min_prob_gap": min_prob_gap,
             "ny_min_prob_gap": ny_min_prob_gap,
+            "flash_spike_atr_mult": flash_spike_atr_mult,
+            "loss_cooldown_minutes": loss_cooldown_minutes,
         }
         oos_trades, oos_wr, oos_pf, oos_net_pnl, best_th = _evaluate_3fold_finalized_oos(
             features_df,
@@ -1389,6 +1430,8 @@ def train_and_validate_mode(
             "regime_labels": np.asarray(regime_labels),
             "min_prob_gap": min_prob_gap,
             "ny_min_prob_gap": ny_min_prob_gap,
+            "flash_spike_atr_mult": flash_spike_atr_mult,
+            "loss_cooldown_minutes": loss_cooldown_minutes,
         }
         best_th = search_best_finalized_threshold(
             features_df,
