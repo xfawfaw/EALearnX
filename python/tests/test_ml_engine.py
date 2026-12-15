@@ -685,7 +685,7 @@ def test_runner_tiered_sl_floor_regime_and_prob_gates(tmp_path) -> None:
         ml_models_dir=tmp_path / "models",
         require_killzone=True,
         ml_min_sl_usd=8.5,
-        ml_tiered_min_sl_usd=7.0,
+        ml_tiered_min_sl_usd=6.0,
         ml_tiered_sl_prob_boost=0.04,
         ml_max_sl_usd=15.0,
     )
@@ -722,23 +722,23 @@ def test_runner_tiered_sl_floor_regime_and_prob_gates(tmp_path) -> None:
         _, sig, _ = asyncio.run(runner.step_live_cycle("M5_INTRADAY", "auto", now_utc=now_kill))
         return sig
 
-    # 1. SL < $7.00 always blocked even in VOLATILE with high prob
-    sig_too_tight = _run_case(6.50, "VOLATILE", 0.60, 1)
+    # 1. SL < $6.00 always blocked even in VOLATILE with high prob
+    sig_too_tight = _run_case(5.50, "VOLATILE", 0.60, 1)
     assert sig_too_tight is not None and sig_too_tight.trade_allowed is False
     assert "volatility floor" in sig_too_tight.reason.lower()
 
-    # 2. $7.00 <= SL < $8.50 in RANGING blocked regardless of prob
-    sig_ranging = _run_case(7.80, "RANGING", 0.55, 2)
+    # 2. $6.00 <= SL < $8.50 in RANGING blocked regardless of prob
+    sig_ranging = _run_case(6.50, "RANGING", 0.55, 2)
     assert sig_ranging is not None and sig_ranging.trade_allowed is False
     assert "ranging blocked" in sig_ranging.reason.lower()
 
-    # 3. $7.00 <= SL < $8.50 in VOLATILE but P=0.44 < 0.45 (0.41 + 0.04) blocked
-    sig_low_prob = _run_case(7.80, "VOLATILE", 0.44, 3)
+    # 3. $6.00 <= SL < $8.50 in VOLATILE but P=0.44 < 0.45 (0.41 + 0.04) blocked
+    sig_low_prob = _run_case(6.50, "VOLATILE", 0.44, 3)
     assert sig_low_prob is not None and sig_low_prob.trade_allowed is False
     assert "0.44 < 0.45" in sig_low_prob.reason
 
-    # 4. $7.00 <= SL < $8.50 in VOLATILE with P=0.48 >= 0.45 allowed
-    sig_ok = _run_case(8.09, "VOLATILE", 0.48, 4)
+    # 4. $6.00 <= SL < $8.50 in VOLATILE with P=0.48 >= 0.45 allowed
+    sig_ok = _run_case(6.40, "VOLATILE", 0.48, 4)
     assert sig_ok is not None and sig_ok.trade_allowed is True
 
 

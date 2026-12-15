@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![MetaTrader 5](https://img.shields.io/badge/MQL5-Exness_MT5-1E88E5)](mql5/Experts/EA_LearningX_Gold.mq5)
 [![ML](https://img.shields.io/badge/ML-XGBoost_%2B_HMM-FF6F00)](python/src/ml_trainer.py)
-[![Tests](https://img.shields.io/badge/Pytest-99_Passing-2EA44F)](python/tests/)
+[![Tests](https://img.shields.io/badge/Pytest-100_Passing-2EA44F)](python/tests/)
 [![Platform](https://img.shields.io/badge/OS-Windows_PowerShell-0078D6?logo=windows&logoColor=white)](scripts/start_background.ps1)
 
 [Architecture](#architecture) · [Strategy A++](#strategy-a) · [News Module](#post-news-continuation-module) · [Kill-Zones](#kill-zones--sessions) · [Weekly Audit & Alerts](#weekly-audit--proactive-alerts) · [Quickstart](#quickstart) · [Silent Background Mode](#silent-background-mode) · [Reference](#interactive-reference)
@@ -31,7 +31,7 @@ flowchart LR
 ```
 
 - **MQL5 Execution Layer** ([EA_LearningX_Gold.mq5](mql5/Experts/EA_LearningX_Gold.mq5)): Tick + `2s` timer loop handling `MARKET_BUY`, `MARKET_SELL`, `BUY_LIMIT`, and `SELL_LIMIT` with live fill-price re-anchoring of `SL/TP1/TP2`, Variant E split-TP, Break-Even lock, `30m` pre-BE time-stop, **Max Entry-Drift Guard (`$1.50`)**, **Friday Pre-Close Flatten (`20:30 UTC` / `03:30 WIB`)**, **Triple-Tier Daily Halt (`15%` realized balance loss, `20%` emergency floating drawdown, OR `15%` intraday realized peak-balance giveback)** persisted in MT5 `GlobalVariable` (`LX_DAY_HALT`, cleared at UTC midnight or explicit `/unlock_halt`), persisted `g_paused_by_user` + 48-bit hashed command dedup across chart timeframe switches, dynamic equity-scaled Cent lots (`0.42–0.56 × clamp(Eq/5000, 0.50, 1.50)`, hard cap `0.84`, hard per-trade risk cap `InpMaxRiskPerTradePct = 9.0%`), `risk_lot_override` support, `Keep #<ticket>` protection, and Exness HMR blackout guard.
-- **ML + V3 SMC Engine** ([ml_engine.py](python/src/ml_engine.py), [ml_trainer.py](python/src/ml_trainer.py), [smc.py](python/src/smc.py)): Computes 41 causal TA/SMC/HTF features + 3 forward-filtered `GaussianHMM` regime probabilities, scores Long/Short with **Symmetric Logit-Prior Calibrated `XGBoost` + Exponential Recency Decay (`ml_recency_decay = 1.0`)**, applies the tiered regime-gated `$7.00` SL floor (`Block RANGING` + `+0.04` prob boost below `$8.50`), and gates live auto-execution behind **3-fold purged expanding walk-forward OOS validation** (`30,000` M5 bars ≈ 5 months, spread-adjusted `$0.30`, `PF >= 1.05`, `OOS trades >= 12`) with automatic rollback.
+- **ML + V3 SMC Engine** ([ml_engine.py](python/src/ml_engine.py), [ml_trainer.py](python/src/ml_trainer.py), [smc.py](python/src/smc.py)): Computes 41 causal TA/SMC/HTF features + 3 forward-filtered `GaussianHMM` regime probabilities, scores Long/Short with **Symmetric Logit-Prior Calibrated `XGBoost` + Exponential Recency Decay (`ml_recency_decay = 1.0`)**, applies the tiered regime-gated `$6.00` SL floor (`Block RANGING` + `+0.04` prob boost below `$8.50`), and gates live auto-execution behind **3-fold purged expanding walk-forward OOS validation** (`30,000` M5 bars ≈ 5 months, spread-adjusted `$0.30`, `PF >= 1.05`, `OOS trades >= 12`) with automatic rollback.
 - **Full-History Exness Sync & Watchdogs** ([mt5_feed.py](python/src/mt5_feed.py), [journal.py](python/src/journal.py), [telegram_bot.py](python/src/telegram_bot.py)): Reconciles complete MT5 `history_deals_get` exit deals (`profit + swap + commission + fee`) into `data/journal.db` with `signal_id ↔ ticket` attribution, BUY/SELL breakdown, and slippage tracking; syncs startup `PAUSE`/`RESUME` from persisted `data/runtime_state.json` (`sync_initial_ea_mode`), runs weekday-only nightly ML retrains (`Mon–Fri 22:00 UTC`), mutes `apscheduler`/`httpx` log noise, emits **Weekly 2x Profit Flip + Daily Minus / Peak-Giveback / Halt Telegram alerts**, and maintains disk-cached HMR calendar (`data/calendar_cache.json`) with stale-calendar and MT5-heartbeat watchdogs.
 - **Read-Only Macro Analyst** ([analyst.py](python/src/analyst.py)): Synthesizes ForexFactory calendar + Yahoo/Investing RSS headlines + SMC map for Telegram `/analyze` briefs without overriding ML execution.
 
@@ -45,7 +45,7 @@ flowchart LR
 Live **Strategy A++** runs `M5_INTRADAY` with:
 - **Live `H1 P/D` Pricing:** `evaluate_smc_ml_gate()` evaluates current closed M15 `px` inside the H1 swing range (`[swing_low, swing_high]`), eliminating 1-hour stale H1-close lockouts while keeping H1 structure strictly causal.
 - **No Lagging M15 EMA Hard Veto (`ml_htf_ema_veto = False`):** `htf_ema_21_50_diff` remains an ML input feature, while directional structure gating is handled cleanly by the V3 SMC Gate.
-- **Tiered Regime-Gated SL Window & Time-Stop:** Standard window **`$8.50–$15.00`** (`th = 0.42` in Kill-Zone). Tighter **`$7.00–$8.49`** setups are allowed **only** when HMM regime `!= RANGING` (`VOLATILE`/`TRENDING`) **and** winning ML probability `>= th + 0.04` (`0.46`). Blocks `< $7.00` and `> $15.00`; closes un-BE'd underwater positions after **`30 min`** (`InpPreBeTimeStopMin = 30`).
+- **Tiered Regime-Gated SL Window & Time-Stop:** Standard window **`$8.50–$15.00`** (`th = 0.42` in Kill-Zone). Tighter **`$6.00–$8.49`** setups are allowed **only** when HMM regime `!= RANGING` (`VOLATILE`/`TRENDING`) **and** winning ML probability `>= th + 0.04` (`0.46`). Blocks `< $6.00` and `> $15.00`; closes un-BE'd underwater positions after **`30 min`** (`InpPreBeTimeStopMin = 30`).
 - **Variant E Split-TP + B2 Layering (`TP1Done`-Gated):** Closes `50%` at TP1 (`+$0.30` Break-Even lock on runner), trails the remaining `50%` runner by `1.5 × ATR`, and allows up to `4` stacked same-side layers only once existing positions have both hit TP1 (`tp1_done`) and locked Break-Even (preventing premature layering on manual early BE).
 - **Session-Aware ML Gap Guard (`0.06` / NY `0.15`):** Requires `|P(win) - P(opp)| >= 0.06` in London & NY Late (`ml_min_prob_gap = 0.06`), tightening to **`>= 0.15`** during `12:00–17:00 UTC` (`19:00–00:00 WIB`, `ml_ny_min_prob_gap = 0.15`) to filter NY session chop while preserving high-conviction breakouts.
 - **Dynamic Equity-Scaled Cent Lots (Option A++):** Base **`0.42–0.56`** Cent lots (`60%` SMC confluence + `40%` ML edge) multiplied by `clamp(Equity / 5000.0, 0.50, 1.50)` — auto-scaling from `0.21–0.28` in drawdown, `0.42–0.56` at `5,000 USC`, up to **`0.63–0.84`** hard cap at `7,500+ USC`, capped at **`<= 9.0%` equity risk per trade** (`InpMaxRiskPerTradePct` / `ml_max_risk_per_trade_pct`) on wide stops and displayed live on MT5 (`Scale: X.XXx`) and Telegram.
@@ -76,7 +76,7 @@ Configured in [sessions.py](python/src/sessions.py) (`REQUIRE_KILLZONE=true`):
 
 | Window | UTC | WIB (`UTC+7`) | Behavior |
 |---|---|---|---|
-| **London Kill Zone** | `07:00 – 11:00` | `14:00 – 18:00` | **Active** (`th = 0.42`, `+0.04` in `$7.00–$8.49` SL tier) |
+| **London Kill Zone** | `07:00 – 11:00` | `14:00 – 18:00` | **Active** (`th = 0.42`, `+0.04` in `$6.00–$8.49` SL tier) |
 | **Pre-NY Lull** | `11:00 – 12:00` | `18:00 – 19:00` | Blocked when `KillZone: ON` |
 | **NY / Overlap Kill Zone** | `12:00 – 19:00` | `19:00 – 02:00` | **Active** (`th = 0.42`, `gap >= 0.15` for `19:00–00:00 WIB`, `0.06` for `00:00–02:00 WIB`) |
 | **Daily Rollover Block** | `21:00 – 23:00` | `04:00 – 06:00` | Blocked (spread spike guard) |
@@ -184,7 +184,7 @@ With Exness MT5 open and logged in:
 | `ml_lot_scale_base_equity` / `min_mult` / `max_mult` | `5000.0` / `0.50x` / `1.50x` | [config.py](python/src/config.py) |
 | `InpMinSplitLot` / `InpBaseLotMax` / `InpMaxLotSize` | `0.42` / `0.56` / `0.84` | [EA_LearningX_Gold.mq5](mql5/Experts/EA_LearningX_Gold.mq5) |
 | `InpLotScaleBaseEq` / `MinMult` / `MaxMult` | `5000.0` / `0.50x` / `1.50x` | [EA_LearningX_Gold.mq5](mql5/Experts/EA_LearningX_Gold.mq5) |
-| `ml_min_sl_usd` / `ml_tiered_min_sl_usd` / `ml_max_sl_usd` | `$8.50` / `$7.00` (`+0.04` prob, `NoRANGING`) / `$15.00` | [config.py](python/src/config.py) |
+| `ml_min_sl_usd` / `ml_tiered_min_sl_usd` / `ml_max_sl_usd` | `$8.50` / `$6.00` (`+0.04` prob, `NoRANGING`) / `$15.00` | [config.py](python/src/config.py) |
 | `ml_pre_be_timestop_minutes` / `InpPreBeTimeStopMin` | `30` min | [config.py](python/src/config.py) / [EA_LearningX_Gold.mq5](mql5/Experts/EA_LearningX_Gold.mq5) |
 | `InpMaxDailyLossPct` / `EmergencyFloat` / `PeakGiveback` | `15.0%` realized / `20.0%` floating / `15.0%` peak giveback | [EA_LearningX_Gold.mq5](mql5/Experts/EA_LearningX_Gold.mq5) |
 | `weekly_profit_target_mult` / `weekly_auto_pause_at_2x` | `2.0x` / `False` | [config.py](python/src/config.py) |
