@@ -87,7 +87,7 @@ class Settings(BaseSettings):
     ml_killzone_threshold_cap: float = Field(default=0.42, ge=0.0, le=0.95)
     ml_off_killzone_threshold_boost: float = Field(default=0.02, ge=0.0, le=0.30)
     ml_min_prob_gap: float = Field(default=0.06, ge=0.0, le=0.50)
-    ml_ny_min_prob_gap: float = Field(default=0.15, ge=0.0, le=0.50)
+    ml_ny_min_prob_gap: float = Field(default=0.13, ge=0.0, le=0.50)
     ml_recency_decay: float = Field(default=1.0, ge=0.0, le=5.0)
 
     # Exness HMR Guard & Post-News Continuation Module

@@ -94,7 +94,7 @@ def test_ml_models_and_settings_defaults(tmp_path):
     assert s.ml_killzone_threshold_cap == 0.42
     assert s.ml_off_killzone_threshold_boost == 0.02
     assert s.ml_min_prob_gap == 0.06
-    assert s.ml_ny_min_prob_gap == 0.15
+    assert s.ml_ny_min_prob_gap == 0.13
     assert s.ml_recency_decay == 1.0
 
 

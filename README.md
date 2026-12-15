@@ -47,7 +47,7 @@ Live **Strategy A++** runs `M5_INTRADAY` with:
 - **No Lagging M15 EMA Hard Veto (`ml_htf_ema_veto = False`):** `htf_ema_21_50_diff` remains an ML input feature, while directional structure gating is handled cleanly by the V3 SMC Gate.
 - **Tiered Regime-Gated SL Window & Time-Stop:** Standard window **`$8.50–$15.00`** (`th = 0.42` in Kill-Zone). Tighter **`$6.00–$8.49`** setups are allowed **only** when HMM regime `!= RANGING` (`VOLATILE`/`TRENDING`) **and** winning ML probability `>= th + 0.04` (`0.46`). Blocks `< $6.00` and `> $15.00`; closes un-BE'd underwater positions after **`30 min`** (`InpPreBeTimeStopMin = 30`).
 - **Variant E Split-TP + B2 Layering (`TP1Done`-Gated):** Closes `50%` at TP1 (`+$0.30` Break-Even lock on runner), trails the remaining `50%` runner by `1.5 × ATR`, and allows up to `4` stacked same-side layers only once existing positions have both hit TP1 (`tp1_done`) and locked Break-Even (preventing premature layering on manual early BE).
-- **Session-Aware ML Gap Guard (`0.06` / NY `0.15`):** Requires `|P(win) - P(opp)| >= 0.06` in London & NY Late (`ml_min_prob_gap = 0.06`), tightening to **`>= 0.15`** during `12:00–17:00 UTC` (`19:00–00:00 WIB`, `ml_ny_min_prob_gap = 0.15`) to filter NY session chop while preserving high-conviction breakouts.
+- **Session-Aware ML Gap Guard (`0.06` / NY `0.13`):** Requires `|P(win) - P(opp)| >= 0.06` in London & NY Late (`ml_min_prob_gap = 0.06`), tightening to **`>= 0.13`** during `12:00–17:00 UTC` (`19:00–00:00 WIB`, `ml_ny_min_prob_gap = 0.13`) to filter NY session chop while preserving high-conviction breakouts.
 - **Dynamic Equity-Scaled Cent Lots (Option A++):** Base **`0.42–0.56`** Cent lots (`60%` SMC confluence + `40%` ML edge) multiplied by `clamp(Equity / 5000.0, 0.50, 1.50)` — auto-scaling from `0.21–0.28` in drawdown, `0.42–0.56` at `5,000 USC`, up to **`0.63–0.84`** hard cap at `7,500+ USC`, capped at **`<= 9.0%` equity risk per trade** (`InpMaxRiskPerTradePct` / `ml_max_risk_per_trade_pct`) on wide stops and displayed live on MT5 (`Scale: X.XXx`) and Telegram.
 
 | Parameter | `M5_INTRADAY` (`M5 B2` — Live) | `M15_PRECISION` (`M15 B2`) |
@@ -78,7 +78,7 @@ Configured in [sessions.py](python/src/sessions.py) (`REQUIRE_KILLZONE=true`):
 |---|---|---|---|
 | **London Kill Zone** | `07:00 – 11:00` | `14:00 – 18:00` | **Active** (`th = 0.42`, `+0.04` in `$6.00–$8.49` SL tier) |
 | **Pre-NY Lull** | `11:00 – 12:00` | `18:00 – 19:00` | Blocked when `KillZone: ON` |
-| **NY / Overlap Kill Zone** | `12:00 – 19:00` | `19:00 – 02:00` | **Active** (`th = 0.42`, `gap >= 0.15` for `19:00–00:00 WIB`, `0.06` for `00:00–02:00 WIB`) |
+| **NY / Overlap Kill Zone** | `12:00 – 19:00` | `19:00 – 02:00` | **Active** (`th = 0.42`, `gap >= 0.13` for `19:00–00:00 WIB`, `0.06` for `00:00–02:00 WIB`) |
 | **Daily Rollover Block** | `21:00 – 23:00` | `04:00 – 06:00` | Blocked (spread spike guard) |
 | **Friday Late Guard** | `>= 15:00` Fri | `>= 22:00` Fri | Blocked (pre-weekend liquidity & gap guard) |
 | **Weekend Closed** | Fri `21:55` – Sun `22:00` | Sat `04:55` – Mon `05:00` | Market closed |
