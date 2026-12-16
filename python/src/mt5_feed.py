@@ -187,6 +187,18 @@ class Mt5Feed:
             logger.debug("Safe tick/spread fetch failure: %s", exc)
             return (0.0, 0.0, 0.0)
 
+    def get_account_login(self) -> str:
+        """Return the active MT5 account login ID as a string, or '' if unavailable."""
+        try:
+            self._ensure_initialized()
+            if not hasattr(self._mt5, "account_info"):
+                return ""
+            info = self._mt5.account_info()
+            login = int(getattr(info, "login", 0) or 0) if info is not None else 0
+            return str(login) if login > 0 else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
     def fetch_closed_deals(self, days: int | None = None) -> tuple[list[EaClosedDeal], set[int]]:
         """Fetch historical exit deals for self.symbol and active open position tickets."""
         active_tickets: set[int] = set()

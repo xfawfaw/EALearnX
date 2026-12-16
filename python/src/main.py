@@ -73,13 +73,16 @@ def main() -> None:
     )
     mt5_feed = Mt5Feed(symbol=settings.mt5_symbol)
     try:
+        acct_id = mt5_feed.get_account_login()
         deals, active_tickets = mt5_feed.fetch_closed_deals()
         if deals:
             ea_state = bridge.read_ea_state()
             if ea_state is not None:
                 active_tickets.update(p.ticket for p in ea_state.positions)
-            journal.sync_closed_deals(settings.mt5_symbol, deals, active_tickets=active_tickets)
-            logger.info("Reconciled %d MT5 historical exit deals into journal.db", len(deals))
+            journal.sync_closed_deals(
+                settings.mt5_symbol, deals, active_tickets=active_tickets, account_id=acct_id
+            )
+            logger.info("Reconciled %d MT5 historical exit deals into journal.db (acct=%s)", len(deals), acct_id or "unknown")
     except Exception as exc:
         logger.warning("Startup MT5 journal reconciliation skipped: %s", exc)
     ml_runner = MlSignalRunner(

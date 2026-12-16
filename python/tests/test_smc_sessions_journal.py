@@ -456,3 +456,35 @@ def test_journal_separates_ea_and_manual_sources(tmp_path: Path) -> None:
     ctx = journal.format_learning_context()
     assert "#1001" in ctx
     assert "#1002" not in ctx
+
+
+def test_journal_multi_account_stats_and_listing(tmp_path: Path) -> None:
+    from python.src.journal import TradeJournal
+    from python.src.schemas import EaClosedDeal, EaPosition
+
+    journal = TradeJournal(tmp_path / "journal_multi.db")
+    journal.upsert_open_position(
+        "XAUUSDc",
+        EaPosition(ticket=1111, type="BUY", volume=0.40, open_price=3670.0, sl=3660.0, tp=3700.0, profit=50.0, be_applied=True),
+        account_id="160223958",
+    )
+    journal.sync_closed_deals(
+        "XAUUSDc",
+        [EaClosedDeal(pos_id=1111, side="BUY", volume=0.40, close_price=3685.0, net_pnl=300.0, closed_at=1796800100, magic=20261114)],
+        active_tickets=set(),
+        account_id="160223958",
+    )
+    journal.sync_closed_deals(
+        "XAUUSDc",
+        [EaClosedDeal(pos_id=2222, side="SELL", volume=0.30, close_price=3690.0, net_pnl=-120.0, closed_at=1796800500, magic=20261114)],
+        active_tickets=set(),
+        account_id="443104369",
+    )
+
+    assert journal.list_accounts() == ["443104369", "160223958"]
+    s1 = journal.get_stats(source="EA", account_id="160223958")
+    s2 = journal.get_stats(source="EA", account_id="443104369")
+    s_all = journal.get_stats(source="EA", account_id=None)
+    assert s1.trades_closed == 1 and s1.net_realized_pnl == 300.0
+    assert s2.trades_closed == 1 and s2.net_realized_pnl == -120.0
+    assert s_all.trades_closed == 2 and s_all.net_realized_pnl == 180.0

@@ -1168,6 +1168,81 @@ def test_macro_line_in_analysis_caption_and_smc_card(tmp_path: Path) -> None:
     assert "D1 <code>BULLISH</code>" in full_report
 
 
+def test_stats_account_switcher_callbacks(tmp_path: Path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from python.src.bridge import Mt5Bridge
+    from python.src.config import Settings
+    from python.src.journal import TradeJournal
+    from python.src.schemas import EaClosedDeal
+    from python.src.telegram_bot import TelegramController
+
+    settings = Settings(
+        _env_file=None,
+        bridge_dir=tmp_path / "bridge",
+        journal_db_path=tmp_path / "journal.db",
+        telegram_allowed_user_ids=[12345],
+    )
+    bridge = Mt5Bridge(settings.bridge_dir)
+    bridge.ensure_dir()
+    journal = TradeJournal(settings.journal_db_path)
+    journal.sync_closed_deals(
+        "XAUUSDc",
+        [EaClosedDeal(pos_id=101, side="BUY", volume=0.40, close_price=3680.0, net_pnl=500.0, closed_at=1796800100, magic=20261114)],
+        active_tickets=set(),
+        account_id="160223958",
+    )
+    journal.sync_closed_deals(
+        "XAUUSDc",
+        [EaClosedDeal(pos_id=102, side="SELL", volume=0.30, close_price=3690.0, net_pnl=-100.0, closed_at=1796800200, magic=20261114)],
+        active_tickets=set(),
+        account_id="443104369",
+    )
+
+    class _Feed:
+        symbol = "XAUUSDc"
+        def get_account_login(self) -> str:
+            return "443104369"
+        def fetch_closed_deals(self, days=None):
+            return [], set()
+
+    ctrl = TelegramController(
+        settings=settings,
+        bridge=bridge,
+        analyst=SimpleNamespace(),  # type: ignore[arg-type]
+        journal=journal,
+        ml_runner=SimpleNamespace(mt5_feed=_Feed()),  # type: ignore[arg-type]
+    )
+    ctrl.runtime.account_currency = "USC"
+
+    kb_all = ctrl._stats_keyboard(selected_account=None)
+    cbs = [btn.callback_data for row in kb_all.inline_keyboard for btn in row]
+    assert "stats:all" in cbs
+    assert "stats:acct:160223958" in cbs
+    assert "stats:acct:443104369" in cbs
+
+    edited: list[tuple[str, object]] = []
+
+    class _DummyQuery:
+        def __init__(self, data: str) -> None:
+            self.data = data
+            self.message = SimpleNamespace(chat_id=12345)
+        async def answer(self, *args, **kwargs):
+            return None
+        async def edit_message_text(self, text: str, reply_markup=None, **kwargs):
+            edited.append((text, reply_markup))
+
+    update_acct = SimpleNamespace(effective_user=SimpleNamespace(id=12345), callback_query=_DummyQuery("stats:acct:160223958"))
+    asyncio.run(ctrl.handle_callback(update_acct, SimpleNamespace()))  # type: ignore[arg-type]
+    assert "SCOPE</b>     <code>#160223958</code>" in edited[-1][0]
+    assert "+500.00 USC" in edited[-1][0]
+
+    update_all = SimpleNamespace(effective_user=SimpleNamespace(id=12345), callback_query=_DummyQuery("stats:all"))
+    asyncio.run(ctrl.handle_callback(update_all, SimpleNamespace()))  # type: ignore[arg-type]
+    assert "ALL ACCOUNTS (2)" in edited[-1][0]
+    assert "+400.00 USC" in edited[-1][0]
+
+
 
 
 

@@ -83,7 +83,8 @@ class TradeJournal:
                     status TEXT NOT NULL DEFAULT 'OPEN',
                     signal_id TEXT NOT NULL DEFAULT '',
                     expected_price REAL NOT NULL DEFAULT 0.0,
-                    source TEXT NOT NULL DEFAULT 'EA'
+                    source TEXT NOT NULL DEFAULT 'EA',
+                    account_id TEXT NOT NULL DEFAULT ''
                 );
                 """
             )
@@ -91,6 +92,7 @@ class TradeJournal:
                 "ALTER TABLE trades ADD COLUMN signal_id TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE trades ADD COLUMN expected_price REAL NOT NULL DEFAULT 0.0",
                 "ALTER TABLE trades ADD COLUMN source TEXT NOT NULL DEFAULT 'EA'",
+                "ALTER TABLE trades ADD COLUMN account_id TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE signals ADD COLUMN macro_h4_trend TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE signals ADD COLUMN macro_d1_trend TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE signals ADD COLUMN macro_h4_pd REAL NOT NULL DEFAULT 0.5",
@@ -191,7 +193,7 @@ class TradeJournal:
                 ),
             )
 
-    def upsert_open_position(self, symbol: str, pos: EaPosition) -> None:
+    def upsert_open_position(self, symbol: str, pos: EaPosition, account_id: str = "") -> None:
         """Record or update an active MT5 position, attributing signal_id & expected price if available."""
         now = int(time.time())
         signal_id = ""
@@ -210,8 +212,8 @@ class TradeJournal:
             conn.execute(
                 """
                 INSERT INTO trades (
-                    ticket, symbol, side, volume, open_price, sl, tp, opened_at, be_applied, last_profit, status, signal_id, expected_price, source
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, 'EA')
+                    ticket, symbol, side, volume, open_price, sl, tp, opened_at, be_applied, last_profit, status, signal_id, expected_price, source, account_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, 'EA', ?)
                 ON CONFLICT(ticket) DO UPDATE SET
                     sl = excluded.sl,
                     tp = excluded.tp,
@@ -219,6 +221,7 @@ class TradeJournal:
                     last_profit = excluded.last_profit,
                     status = 'OPEN',
                     source = 'EA',
+                    account_id = CASE WHEN trades.account_id = '' THEN excluded.account_id ELSE trades.account_id END,
                     signal_id = CASE WHEN trades.signal_id = '' THEN excluded.signal_id ELSE trades.signal_id END,
                     expected_price = CASE WHEN trades.expected_price = 0.0 THEN excluded.expected_price ELSE trades.expected_price END
                 """,
@@ -235,6 +238,7 @@ class TradeJournal:
                     pos.profit,
                     signal_id,
                     expected_price,
+                    account_id,
                 ),
             )
 
@@ -256,6 +260,7 @@ class TradeJournal:
         symbol: str,
         deals: list[EaClosedDeal],
         active_tickets: set[int] | None = None,
+        account_id: str = "",
     ) -> None:
         """Reconcile exact MT5 closed deal profit/swap/commission into SQLite, summing partial closes."""
         if not deals:
@@ -278,27 +283,29 @@ class TradeJournal:
                     updated = conn.execute(
                         """
                         UPDATE trades
-                        SET last_profit = ?, closed_at = ?, status = 'CLOSED', source = ?
+                        SET last_profit = ?, closed_at = ?, status = 'CLOSED', source = ?,
+                            account_id = CASE WHEN account_id = '' THEN ? ELSE account_id END
                         WHERE ticket = ?
                         """,
-                        (total_pnl, latest.closed_at, deal_source, pos_id),
+                        (total_pnl, latest.closed_at, deal_source, account_id, pos_id),
                     ).rowcount
                 else:
                     updated = conn.execute(
                         """
                         UPDATE trades
-                        SET last_profit = ?, closed_at = ?, status = 'CLOSED'
+                        SET last_profit = ?, closed_at = ?, status = 'CLOSED',
+                            account_id = CASE WHEN account_id = '' THEN ? ELSE account_id END
                         WHERE ticket = ?
                         """,
-                        (total_pnl, latest.closed_at, pos_id),
+                        (total_pnl, latest.closed_at, account_id, pos_id),
                     ).rowcount
                 if updated == 0:
                     conn.execute(
                         """
                         INSERT INTO trades (
                             ticket, symbol, side, volume, open_price, sl, tp,
-                            opened_at, be_applied, last_profit, closed_at, status, source
-                        ) VALUES (?, ?, ?, ?, ?, 0.0, 0.0, ?, 0, ?, ?, 'CLOSED', ?)
+                            opened_at, be_applied, last_profit, closed_at, status, source, account_id
+                        ) VALUES (?, ?, ?, ?, ?, 0.0, 0.0, ?, 0, ?, ?, 'CLOSED', ?, ?)
                         """,
                         (
                             pos_id,
@@ -310,64 +317,91 @@ class TradeJournal:
                             total_pnl,
                             latest.closed_at,
                             deal_source if deal_source is not None else "EA",
+                            account_id,
                         ),
                     )
 
-    def get_stats(self, source: Literal["EA", "MANUAL"] | None = None) -> JournalStats:
-        """Compute journal statistics for /stats command, optionally filtered by trade source."""
-        src_where = " AND source = ?" if source is not None else ""
-        src_only = " WHERE source = ?" if source is not None else ""
-        params: tuple[str, ...] = (source,) if source is not None else ()
+    def list_accounts(self) -> list[str]:
+        """Return distinct non-empty MT5 account IDs ordered by most recent activity."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT account_id
+                FROM trades
+                WHERE account_id != ''
+                GROUP BY account_id
+                ORDER BY MAX(COALESCE(closed_at, opened_at)) DESC
+                """
+            ).fetchall()
+        return [str(r[0]) for r in rows]
+
+    def get_stats(
+        self,
+        source: Literal["EA", "MANUAL"] | None = None,
+        account_id: str | None = None,
+    ) -> JournalStats:
+        """Compute journal statistics for /stats command, optionally filtered by source and account_id."""
+        clauses: list[str] = []
+        params_list: list[str] = []
+        if source is not None:
+            clauses.append("source = ?")
+            params_list.append(source)
+        if account_id is not None:
+            clauses.append("account_id = ?")
+            params_list.append(account_id)
+        extra_and = (" AND " + " AND ".join(clauses)) if clauses else ""
+        extra_where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params = tuple(params_list)
         with self._connect() as conn:
             total_analyses = conn.execute("SELECT COUNT(*) FROM signals").fetchone()[0]
             actionable = conn.execute(
                 "SELECT COUNT(*) FROM signals WHERE order_intent != 'NONE'"
             ).fetchone()[0]
-            opened = conn.execute(f"SELECT COUNT(*) FROM trades{src_only}", params).fetchone()[0]
+            opened = conn.execute(f"SELECT COUNT(*) FROM trades{extra_where}", params).fetchone()[0]
             closed = conn.execute(
-                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED'{src_where}", params
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED'{extra_and}", params
             ).fetchone()[0]
             be_count = conn.execute(
-                f"SELECT COUNT(*) FROM trades WHERE be_applied = 1{src_where}", params
+                f"SELECT COUNT(*) FROM trades WHERE be_applied = 1{extra_and}", params
             ).fetchone()[0]
             wins = conn.execute(
-                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND last_profit > 0{src_where}",
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND last_profit > 0{extra_and}",
                 params,
             ).fetchone()[0]
             losses = conn.execute(
-                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND last_profit <= 0{src_where}",
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND last_profit <= 0{extra_and}",
                 params,
             ).fetchone()[0]
             net_pnl = conn.execute(
-                f"SELECT COALESCE(SUM(last_profit), 0.0) FROM trades WHERE status = 'CLOSED'{src_where}",
+                f"SELECT COALESCE(SUM(last_profit), 0.0) FROM trades WHERE status = 'CLOSED'{extra_and}",
                 params,
             ).fetchone()[0]
             gross_win = conn.execute(
-                f"SELECT COALESCE(SUM(last_profit), 0.0) FROM trades WHERE status = 'CLOSED' AND last_profit > 0{src_where}",
+                f"SELECT COALESCE(SUM(last_profit), 0.0) FROM trades WHERE status = 'CLOSED' AND last_profit > 0{extra_and}",
                 params,
             ).fetchone()[0]
             gross_loss = conn.execute(
-                f"SELECT COALESCE(ABS(SUM(last_profit)), 0.0) FROM trades WHERE status = 'CLOSED' AND last_profit <= 0{src_where}",
+                f"SELECT COALESCE(ABS(SUM(last_profit)), 0.0) FROM trades WHERE status = 'CLOSED' AND last_profit <= 0{extra_and}",
                 params,
             ).fetchone()[0]
             buy_wins = conn.execute(
-                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'BUY' AND last_profit > 0{src_where}",
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'BUY' AND last_profit > 0{extra_and}",
                 params,
             ).fetchone()[0]
             buy_losses = conn.execute(
-                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'BUY' AND last_profit <= 0{src_where}",
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'BUY' AND last_profit <= 0{extra_and}",
                 params,
             ).fetchone()[0]
             sell_wins = conn.execute(
-                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'SELL' AND last_profit > 0{src_where}",
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'SELL' AND last_profit > 0{extra_and}",
                 params,
             ).fetchone()[0]
             sell_losses = conn.execute(
-                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'SELL' AND last_profit <= 0{src_where}",
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'SELL' AND last_profit <= 0{extra_and}",
                 params,
             ).fetchone()[0]
             avg_slip = conn.execute(
-                f"SELECT COALESCE(AVG(ABS(open_price - expected_price)), 0.0) FROM trades WHERE expected_price > 0.0 AND open_price > 0.0{src_where}",
+                f"SELECT COALESCE(AVG(ABS(open_price - expected_price)), 0.0) FROM trades WHERE expected_price > 0.0 AND open_price > 0.0{extra_and}",
                 params,
             ).fetchone()[0]
 

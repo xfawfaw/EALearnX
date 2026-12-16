@@ -76,6 +76,7 @@ class BotRuntimeState:
     last_report: AnalysisReport | None = None
     last_ml_prediction: MlPrediction | None = None
     account_currency: str = "USD"
+    account_id: str = ""
     mt5_stale_alerted: bool = False
     last_calendar_warn_unix: int = 0
     startup_notified: bool = False
@@ -724,12 +725,34 @@ class TelegramController:
                 return
             raise
 
+    def _resolve_account_id(self) -> str:
+        if (
+            self.ml_runner is not None
+            and hasattr(self.ml_runner, "mt5_feed")
+            and hasattr(self.ml_runner.mt5_feed, "get_account_login")
+        ):
+            try:
+                acct = str(self.ml_runner.mt5_feed.get_account_login() or "")
+                if acct:
+                    self.runtime.account_id = acct
+            except Exception:  # noqa: BLE001
+                pass
+        return self.runtime.account_id
+
+    def _known_stats_accounts(self) -> list[str]:
+        accounts = self.journal.list_accounts()
+        cur = self._resolve_account_id()
+        if cur and cur not in accounts:
+            accounts = [cur, *accounts]
+        return accounts
+
     def _reconcile_journal_from_mt5(self) -> int:
         """Sync full MT5 deal history into SQLite so >7-day or split closes never drift."""
         if self.ml_runner is None or not hasattr(self.ml_runner, "mt5_feed"):
             return 0
         try:
             mt5_feed = self.ml_runner.mt5_feed
+            acct_id = self._resolve_account_id()
             deals, mt5_active = mt5_feed.fetch_closed_deals()
             if not deals:
                 return 0
@@ -737,16 +760,24 @@ class TelegramController:
             active = set(mt5_active)
             if state is not None:
                 active.update(p.ticket for p in state.positions)
-            self.journal.sync_closed_deals(mt5_feed.symbol, deals, active_tickets=active)
+            self.journal.sync_closed_deals(
+                mt5_feed.symbol, deals, active_tickets=active, account_id=acct_id
+            )
             return len(deals)
         except Exception as exc:
             logger.debug("MT5 journal reconciliation skipped: %s", exc)
             return 0
 
-    def _format_stats_html(self) -> str:
-        st = self.journal.get_stats(source="EA")
-        man = self.journal.get_stats(source="MANUAL")
+    def _format_stats_html(self, account_id: str | None = None) -> str:
+        st = self.journal.get_stats(source="EA", account_id=account_id)
+        man = self.journal.get_stats(source="MANUAL", account_id=account_id)
         ccy = self._resolve_account_currency()
+        if account_id is None:
+            accts = self._known_stats_accounts()
+            scope_label = f"ALL ACCOUNTS ({len(accts)})" if len(accts) > 1 else "ALL ACCOUNTS"
+        else:
+            cur = self._resolve_account_id()
+            scope_label = f"#{account_id} (active)" if (cur and account_id == cur) else f"#{account_id}"
         wr_bar = self._meter_bar(st.win_rate_pct / 100.0, 10)
         pnl_dir = "▲" if st.net_realized_pnl >= 0 else "▼"
         pf_txt = "∞" if st.profit_factor >= 99.0 else f"{st.profit_factor:.2f}"
@@ -756,6 +787,7 @@ class TelegramController:
             "<code>┌──────────────────────────┐</code>",
             "<code>│</code>  <b>PERFORMANCE JOURNAL</b>     <code>│</code>",
             "<code>└──────────────────────────┘</code>",
+            f"<b>SCOPE</b>     <code>{html.escape(scope_label)}</code>",
             f"<b>WIN RATE</b>  <code>{wr_bar}</code> <b>{st.win_rate_pct:.1f}%</b>",
             f"<b>RECORD</b>    <code>{st.wins}W / {st.losses}L</code>  │  <b>PF</b> <code>{pf_txt}</code>",
             f"<b>SIDES</b>     <code>{st.buy_wins}W/{st.buy_losses}L</code> BUY · <code>{st.sell_wins}W/{st.sell_losses}L</code> SELL",
@@ -823,14 +855,24 @@ class TelegramController:
             ],
         ])
 
-    def _stats_keyboard(self) -> InlineKeyboardMarkup:
-        return InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("↻ Refresh", callback_data="menu:stats"),
-                InlineKeyboardButton("◈ Status", callback_data="menu:status"),
-                InlineKeyboardButton("◄ Panel", callback_data="menu:panel"),
-            ]
+    def _stats_keyboard(self, selected_account: str | None = None) -> InlineKeyboardMarkup:
+        rows: list[list[InlineKeyboardButton]] = []
+        accounts = self._known_stats_accounts()
+        if accounts:
+            all_lbl = "● All Accounts" if selected_account is None else "All Accounts"
+            scope_btns = [InlineKeyboardButton(all_lbl, callback_data="stats:all")]
+            for acct in accounts:
+                lbl = f"● #{acct}" if selected_account == acct else f"#{acct}"
+                scope_btns.append(InlineKeyboardButton(lbl, callback_data=f"stats:acct:{acct}"))
+            for i in range(0, len(scope_btns), 2):
+                rows.append(scope_btns[i : i + 2])
+        refresh_cb = "stats:all" if selected_account is None else f"stats:acct:{selected_account}"
+        rows.append([
+            InlineKeyboardButton("↻ Refresh", callback_data=refresh_cb),
+            InlineKeyboardButton("◈ Status", callback_data="menu:status"),
+            InlineKeyboardButton("◄ Panel", callback_data="menu:panel"),
         ])
+        return InlineKeyboardMarkup(rows)
 
     async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_authorized(update):
@@ -1374,6 +1416,24 @@ class TelegramController:
             await query.edit_message_text("▫ <b>CLOSE_ALL</b> cancelled.", parse_mode=ParseMode.HTML)
             return
 
+        if data == "stats:all":
+            await asyncio.to_thread(self._reconcile_journal_from_mt5)
+            await self._edit_or_reply(
+                query,
+                self._format_stats_html(account_id=None),
+                reply_markup=self._stats_keyboard(selected_account=None),
+            )
+            return
+        if data.startswith("stats:acct:"):
+            acct = data.split(":", 2)[2]
+            await asyncio.to_thread(self._reconcile_journal_from_mt5)
+            await self._edit_or_reply(
+                query,
+                self._format_stats_html(account_id=acct),
+                reply_markup=self._stats_keyboard(selected_account=acct),
+            )
+            return
+
         if data.startswith("menu:"):
             action = data.split(":", 1)[1]
             assert query.message is not None
@@ -1735,13 +1795,15 @@ class TelegramController:
         ord_map = {o.ticket: o for o in state.pending_orders}
         be_set = {p.ticket for p in state.positions if p.be_applied}
 
+        acct_id = self._resolve_account_id()
         for p in state.positions:
-            self.journal.upsert_open_position(state.symbol, p)
+            self.journal.upsert_open_position(state.symbol, p, account_id=acct_id)
         if state.closed_deals:
             self.journal.sync_closed_deals(
                 state.symbol,
                 state.closed_deals,
                 active_tickets=set(pos_map.keys()),
+                account_id=acct_id,
             )
 
         if not self.runtime.state_initialized:
