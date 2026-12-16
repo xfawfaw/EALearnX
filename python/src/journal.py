@@ -6,6 +6,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from .schemas import AnalysisReport, EaClosedDeal, EaPosition, EaSignalPayload, MlPrediction
 
@@ -81,13 +82,15 @@ class TradeJournal:
                     closed_at INTEGER,
                     status TEXT NOT NULL DEFAULT 'OPEN',
                     signal_id TEXT NOT NULL DEFAULT '',
-                    expected_price REAL NOT NULL DEFAULT 0.0
+                    expected_price REAL NOT NULL DEFAULT 0.0,
+                    source TEXT NOT NULL DEFAULT 'EA'
                 );
                 """
             )
             for col_ddl in (
                 "ALTER TABLE trades ADD COLUMN signal_id TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE trades ADD COLUMN expected_price REAL NOT NULL DEFAULT 0.0",
+                "ALTER TABLE trades ADD COLUMN source TEXT NOT NULL DEFAULT 'EA'",
                 "ALTER TABLE signals ADD COLUMN macro_h4_trend TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE signals ADD COLUMN macro_d1_trend TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE signals ADD COLUMN macro_h4_pd REAL NOT NULL DEFAULT 0.5",
@@ -207,14 +210,15 @@ class TradeJournal:
             conn.execute(
                 """
                 INSERT INTO trades (
-                    ticket, symbol, side, volume, open_price, sl, tp, opened_at, be_applied, last_profit, status, signal_id, expected_price
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)
+                    ticket, symbol, side, volume, open_price, sl, tp, opened_at, be_applied, last_profit, status, signal_id, expected_price, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, 'EA')
                 ON CONFLICT(ticket) DO UPDATE SET
                     sl = excluded.sl,
                     tp = excluded.tp,
                     be_applied = MAX(trades.be_applied, excluded.be_applied),
                     last_profit = excluded.last_profit,
                     status = 'OPEN',
+                    source = 'EA',
                     signal_id = CASE WHEN trades.signal_id = '' THEN excluded.signal_id ELSE trades.signal_id END,
                     expected_price = CASE WHEN trades.expected_price = 0.0 THEN excluded.expected_price ELSE trades.expected_price END
                 """,
@@ -268,21 +272,33 @@ class TradeJournal:
                 total_pnl = round(sum(d.net_pnl for d in grp), 2)
                 latest = max(grp, key=lambda d: d.closed_at)
                 total_vol = round(sum(d.volume for d in grp), 2)
-                updated = conn.execute(
-                    """
-                    UPDATE trades
-                    SET last_profit = ?, closed_at = ?, status = 'CLOSED'
-                    WHERE ticket = ?
-                    """,
-                    (total_pnl, latest.closed_at, pos_id),
-                ).rowcount
+                magics = [d.magic for d in grp if d.magic is not None]
+                deal_source = ("MANUAL" if all(m == 0 for m in magics) else "EA") if magics else None
+                if deal_source is not None:
+                    updated = conn.execute(
+                        """
+                        UPDATE trades
+                        SET last_profit = ?, closed_at = ?, status = 'CLOSED', source = ?
+                        WHERE ticket = ?
+                        """,
+                        (total_pnl, latest.closed_at, deal_source, pos_id),
+                    ).rowcount
+                else:
+                    updated = conn.execute(
+                        """
+                        UPDATE trades
+                        SET last_profit = ?, closed_at = ?, status = 'CLOSED'
+                        WHERE ticket = ?
+                        """,
+                        (total_pnl, latest.closed_at, pos_id),
+                    ).rowcount
                 if updated == 0:
                     conn.execute(
                         """
                         INSERT INTO trades (
                             ticket, symbol, side, volume, open_price, sl, tp,
-                            opened_at, be_applied, last_profit, closed_at, status
-                        ) VALUES (?, ?, ?, ?, ?, 0.0, 0.0, ?, 0, ?, ?, 'CLOSED')
+                            opened_at, be_applied, last_profit, closed_at, status, source
+                        ) VALUES (?, ?, ?, ?, ?, 0.0, 0.0, ?, 0, ?, ?, 'CLOSED', ?)
                         """,
                         (
                             pos_id,
@@ -293,52 +309,66 @@ class TradeJournal:
                             latest.closed_at,
                             total_pnl,
                             latest.closed_at,
+                            deal_source if deal_source is not None else "EA",
                         ),
                     )
 
-    def get_stats(self) -> JournalStats:
-        """Compute journal statistics for /stats command."""
+    def get_stats(self, source: Literal["EA", "MANUAL"] | None = None) -> JournalStats:
+        """Compute journal statistics for /stats command, optionally filtered by trade source."""
+        src_where = " AND source = ?" if source is not None else ""
+        src_only = " WHERE source = ?" if source is not None else ""
+        params: tuple[str, ...] = (source,) if source is not None else ()
         with self._connect() as conn:
             total_analyses = conn.execute("SELECT COUNT(*) FROM signals").fetchone()[0]
             actionable = conn.execute(
                 "SELECT COUNT(*) FROM signals WHERE order_intent != 'NONE'"
             ).fetchone()[0]
-            opened = conn.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
+            opened = conn.execute(f"SELECT COUNT(*) FROM trades{src_only}", params).fetchone()[0]
             closed = conn.execute(
-                "SELECT COUNT(*) FROM trades WHERE status = 'CLOSED'"
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED'{src_where}", params
             ).fetchone()[0]
             be_count = conn.execute(
-                "SELECT COUNT(*) FROM trades WHERE be_applied = 1"
+                f"SELECT COUNT(*) FROM trades WHERE be_applied = 1{src_where}", params
             ).fetchone()[0]
             wins = conn.execute(
-                "SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND last_profit > 0"
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND last_profit > 0{src_where}",
+                params,
             ).fetchone()[0]
             losses = conn.execute(
-                "SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND last_profit <= 0"
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND last_profit <= 0{src_where}",
+                params,
             ).fetchone()[0]
             net_pnl = conn.execute(
-                "SELECT COALESCE(SUM(last_profit), 0.0) FROM trades WHERE status = 'CLOSED'"
+                f"SELECT COALESCE(SUM(last_profit), 0.0) FROM trades WHERE status = 'CLOSED'{src_where}",
+                params,
             ).fetchone()[0]
             gross_win = conn.execute(
-                "SELECT COALESCE(SUM(last_profit), 0.0) FROM trades WHERE status = 'CLOSED' AND last_profit > 0"
+                f"SELECT COALESCE(SUM(last_profit), 0.0) FROM trades WHERE status = 'CLOSED' AND last_profit > 0{src_where}",
+                params,
             ).fetchone()[0]
             gross_loss = conn.execute(
-                "SELECT COALESCE(ABS(SUM(last_profit)), 0.0) FROM trades WHERE status = 'CLOSED' AND last_profit <= 0"
+                f"SELECT COALESCE(ABS(SUM(last_profit)), 0.0) FROM trades WHERE status = 'CLOSED' AND last_profit <= 0{src_where}",
+                params,
             ).fetchone()[0]
             buy_wins = conn.execute(
-                "SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'BUY' AND last_profit > 0"
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'BUY' AND last_profit > 0{src_where}",
+                params,
             ).fetchone()[0]
             buy_losses = conn.execute(
-                "SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'BUY' AND last_profit <= 0"
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'BUY' AND last_profit <= 0{src_where}",
+                params,
             ).fetchone()[0]
             sell_wins = conn.execute(
-                "SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'SELL' AND last_profit > 0"
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'SELL' AND last_profit > 0{src_where}",
+                params,
             ).fetchone()[0]
             sell_losses = conn.execute(
-                "SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'SELL' AND last_profit <= 0"
+                f"SELECT COUNT(*) FROM trades WHERE status = 'CLOSED' AND side = 'SELL' AND last_profit <= 0{src_where}",
+                params,
             ).fetchone()[0]
             avg_slip = conn.execute(
-                "SELECT COALESCE(AVG(ABS(open_price - expected_price)), 0.0) FROM trades WHERE expected_price > 0.0 AND open_price > 0.0"
+                f"SELECT COALESCE(AVG(ABS(open_price - expected_price)), 0.0) FROM trades WHERE expected_price > 0.0 AND open_price > 0.0{src_where}",
+                params,
             ).fetchone()[0]
 
         win_rate = (wins / closed * 100.0) if closed > 0 else 0.0
@@ -371,8 +401,8 @@ class TradeJournal:
             return float(row[0]) if row and row[0] is not None else 0.0
 
     def format_learning_context(self, limit_trades: int = 8, limit_signals: int = 5) -> str:
-        """Build a compact self-learning feedback block from past closed trades and setups."""
-        stats = self.get_stats()
+        """Build a compact self-learning feedback block from past closed EA trades and setups."""
+        stats = self.get_stats(source="EA")
         with self._connect() as conn:
             side_rows = conn.execute(
                 """
@@ -381,7 +411,7 @@ class TradeJournal:
                        SUM(CASE WHEN last_profit > 0 THEN 1 ELSE 0 END) AS wins,
                        COALESCE(SUM(last_profit), 0.0) AS pnl
                 FROM trades
-                WHERE status = 'CLOSED'
+                WHERE status = 'CLOSED' AND source = 'EA'
                 GROUP BY side
                 """
             ).fetchall()
@@ -389,7 +419,7 @@ class TradeJournal:
                 """
                 SELECT ticket, side, volume, open_price, last_profit, be_applied
                 FROM trades
-                WHERE status = 'CLOSED'
+                WHERE status = 'CLOSED' AND source = 'EA'
                 ORDER BY COALESCE(closed_at, opened_at) DESC
                 LIMIT ?
                 """,

@@ -283,3 +283,69 @@ def test_weekly_audit_includes_macro_shadow_breakdowns_when_tagged(tmp_path: Pat
     assert "| WITH_H4 |" in md
     assert "### By Fib OTE / Sweep (Shadow)" in md
     assert "| OTE_OR_SWEEP |" in md
+
+
+def test_weekly_audit_uses_explicit_source_column_for_manual_trades(tmp_path: Path) -> None:
+    from python.src.weekly_audit import format_weekly_audit_html
+
+    db_path = tmp_path / "journal_src.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE signals (
+            signal_id TEXT PRIMARY KEY,
+            created_at INTEGER NOT NULL,
+            bias TEXT NOT NULL,
+            order_intent TEXT NOT NULL,
+            trade_allowed INTEGER NOT NULL,
+            confluence_score INTEGER NOT NULL,
+            confidence REAL NOT NULL,
+            sentiment_score REAL NOT NULL,
+            session_name TEXT NOT NULL,
+            limit_price REAL NOT NULL,
+            sl_price REAL NOT NULL,
+            tp_price REAL NOT NULL,
+            validation_note TEXT NOT NULL
+        );
+        CREATE TABLE trades (
+            ticket INTEGER PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            side TEXT NOT NULL,
+            volume REAL NOT NULL,
+            open_price REAL NOT NULL,
+            sl REAL NOT NULL,
+            tp REAL NOT NULL,
+            opened_at INTEGER NOT NULL,
+            be_applied INTEGER NOT NULL DEFAULT 0,
+            last_profit REAL NOT NULL DEFAULT 0.0,
+            closed_at INTEGER,
+            status TEXT NOT NULL DEFAULT 'OPEN',
+            signal_id TEXT NOT NULL DEFAULT '',
+            expected_price REAL NOT NULL DEFAULT 0.0,
+            source TEXT NOT NULL DEFAULT 'EA'
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO signals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("sig_ea1", _ts(2026, 12, 7, 8, 0), "BULLISH", "MARKET_BUY", 1, 0, 0.55, 0.0, "LONDON_KILLZONE", 3700.0, 3690.0, 3725.0, "P(L)=0.55/P(S)=0.35"),
+    )
+    conn.execute(
+        "INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (301, "XAUUSDc", "BUY", 0.40, 3700.0, 3690.0, 3725.0, _ts(2026, 12, 7, 8, 1), 1, 300.0, _ts(2026, 12, 7, 8, 30), "CLOSED", "sig_ea1", 3700.0, "EA"),
+    )
+    # Manual trade WITH SL and TP set -> must still be isolated as MANUAL via source='MANUAL'
+    conn.execute(
+        "INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (302, "XAUUSDc", "SELL", 0.25, 3710.0, 3720.0, 3690.0, _ts(2026, 12, 7, 14, 0), 0, -120.0, _ts(2026, 12, 7, 14, 20), "CLOSED", "", 0.0, "MANUAL"),
+    )
+    conn.commit()
+    conn.close()
+
+    md = generate_weekly_report(db_path=db_path, start_date=dt.date(2026, 12, 7), end_date=dt.date(2026, 12, 12))
+    assert "| This Week (EA-Only) | 1 (1/0) | 100.0% | +300.00 |" in md
+    assert "| This Week (Manual) | 1 (0/1) | 0.0% | -120.00 |" in md
+    assert "Excluded 1 manual/untagged trade(s): #302" in md
+
+    html_msg = format_weekly_audit_html(db_path=db_path, start_date=dt.date(2026, 12, 7), end_date=dt.date(2026, 12, 12), currency="USC")
+    assert "Excluded 1 manual trade(s): 0W/1L" in html_msg

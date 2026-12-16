@@ -100,6 +100,11 @@ def summarize_trades(
 
 
 def _is_manual_trade(row: dict[str, Any]) -> bool:
+    src = str(row.get("source") or "").upper()
+    if src == "MANUAL":
+        return True
+    if src == "EA":
+        return False
     return (
         not row.get("signal_id")
         and float(row.get("sl") or 0.0) == 0.0
@@ -217,10 +222,12 @@ def _collect_weekly_audit_data(
         sig_cols = {r[1] for r in cur.execute("PRAGMA table_info(signals)").fetchall()}
         has_sig_id = "signal_id" in trade_cols
         has_exp_px = "expected_price" in trade_cols
+        has_source = "source" in trade_cols
         has_macro = "macro_h4_trend" in sig_cols
 
         select_sig_col = "t.signal_id" if has_sig_id else "'' AS signal_id"
         select_exp_col = "t.expected_price" if has_exp_px else "0.0 AS expected_price"
+        select_src_col = "t.source" if has_source else "'' AS source"
         select_macro_cols = (
             "s.macro_h4_trend AS sig_macro_h4_trend, "
             "s.macro_d1_trend AS sig_macro_d1_trend, "
@@ -242,7 +249,7 @@ def _collect_weekly_audit_data(
                 f"""
                 SELECT t.ticket, t.symbol, t.side, t.volume, t.open_price, t.sl, t.tp,
                        t.opened_at, t.be_applied, t.last_profit, t.closed_at, t.status,
-                       {select_sig_col}, {select_exp_col},
+                       {select_sig_col}, {select_exp_col}, {select_src_col},
                        s.session_name AS sig_session_name,
                        s.confidence AS sig_confidence,
                        s.validation_note AS sig_validation_note,
@@ -341,6 +348,7 @@ def _collect_weekly_audit_data(
     prior_sum = summarize_trades("Prior 7d", prior_rows)
     week_all_sum = summarize_trades("This Week (All)", week_rows, [e["r_mult"] for e in enriched])
     week_ea_sum = summarize_trades("This Week (EA-Only)", ea_rows, [e["r_mult"] for e in enriched])
+    week_manual_sum = summarize_trades("This Week (Manual)", manual_rows)
 
     balance_info: dict[str, float] | None = None
     if ea_state_path and ea_state_path.exists():
@@ -397,6 +405,7 @@ def _collect_weekly_audit_data(
         "prior_sum": prior_sum,
         "week_all_sum": week_all_sum,
         "week_ea_sum": week_ea_sum,
+        "week_manual_sum": week_manual_sum,
         "manual_rows": manual_rows,
         "enriched": enriched,
         "week_sigs": week_sigs,
@@ -426,6 +435,7 @@ def generate_weekly_report(
     prior_sum: TradeSummary = data["prior_sum"]
     week_all_sum: TradeSummary = data["week_all_sum"]
     week_ea_sum: TradeSummary = data["week_ea_sum"]
+    week_manual_sum: TradeSummary = data["week_manual_sum"]
     manual_rows: list[dict[str, Any]] = data["manual_rows"]
     enriched: list[dict[str, Any]] = data["enriched"]
     week_sigs: list[dict[str, Any]] = data["week_sigs"]
@@ -444,6 +454,8 @@ def generate_weekly_report(
         _format_summary_row(week_all_sum),
         _format_summary_row(week_ea_sum),
     ]
+    if manual_rows:
+        lines.append(_format_summary_row(week_manual_sum))
 
     if balance_info is not None:
         lines.append(
@@ -565,6 +577,7 @@ def format_weekly_audit_html(
     )
     prior_sum: TradeSummary = data["prior_sum"]
     ea_sum: TradeSummary = data["week_ea_sum"]
+    week_manual_sum: TradeSummary = data["week_manual_sum"]
     manual_rows: list[dict[str, Any]] = data["manual_rows"]
     enriched: list[dict[str, Any]] = data["enriched"]
     balance_info: dict[str, float] | None = data["balance_info"]
@@ -635,8 +648,11 @@ def format_weekly_audit_html(
         )
 
     if manual_rows:
-        man_pnl = sum(float(r["last_profit"]) for r in manual_rows)
-        lines.append(f"<b>MANUAL</b>  <i>Excluded {len(manual_rows)} manual trade(s) ({man_pnl:+.2f} {ccy})</i>")
+        lines.append(
+            f"<b>MANUAL</b>  <i>Excluded {len(manual_rows)} manual trade(s): "
+            f"{week_manual_sum.wins}W/{week_manual_sum.losses}L "
+            f"({week_manual_sum.win_rate_pct:.0f}% · PF {_fmt_pf(week_manual_sum.profit_factor)} · {week_manual_sum.net_pnl:+.2f} {ccy})</i>"
+        )
 
     # Health line
     health_parts: list[str] = []

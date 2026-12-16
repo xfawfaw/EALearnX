@@ -184,6 +184,7 @@ class EaClosedDeal(BaseModel):
     close_price: float
     net_pnl: float
     closed_at: int
+    magic: int | None = None
 
 
 class EaState(BaseModel):

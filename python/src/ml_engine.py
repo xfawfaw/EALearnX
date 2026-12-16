@@ -433,7 +433,7 @@ class MlSignalRunner:
                 sig_side = "BUY" if pred.order_intent == "MARKET_BUY" else "SELL"
                 grouped: dict[int, dict[str, Any]] = {}
                 for d in closed_deals:
-                    if d.pos_id in active_tickets or d.side != sig_side:
+                    if d.pos_id in active_tickets or d.side != sig_side or d.magic == 0:
                         continue
                     rec = grouped.setdefault(d.pos_id, {"pnl": 0.0, "closed_at": 0})
                     rec["pnl"] += float(d.net_pnl)

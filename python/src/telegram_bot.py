@@ -744,25 +744,38 @@ class TelegramController:
             return 0
 
     def _format_stats_html(self) -> str:
-        st = self.journal.get_stats()
+        st = self.journal.get_stats(source="EA")
+        man = self.journal.get_stats(source="MANUAL")
         ccy = self._resolve_account_currency()
         wr_bar = self._meter_bar(st.win_rate_pct / 100.0, 10)
         pnl_dir = "▲" if st.net_realized_pnl >= 0 else "▼"
         pf_txt = "∞" if st.profit_factor >= 99.0 else f"{st.profit_factor:.2f}"
         open_now = max(0, st.trades_opened - st.trades_closed)
         slip_txt = f" · slip <code>${st.avg_slippage_usd:.2f}</code>" if st.avg_slippage_usd > 0 else ""
-        return (
-            "<code>┌──────────────────────────┐</code>\n"
-            "<code>│</code>  <b>PERFORMANCE JOURNAL</b>     <code>│</code>\n"
-            "<code>└──────────────────────────┘</code>\n"
-            f"<b>WIN RATE</b>  <code>{wr_bar}</code> <b>{st.win_rate_pct:.1f}%</b>\n"
-            f"<b>RECORD</b>    <code>{st.wins}W / {st.losses}L</code>  │  <b>PF</b> <code>{pf_txt}</code>\n"
-            f"<b>SIDES</b>     <code>{st.buy_wins}W/{st.buy_losses}L</code> BUY · <code>{st.sell_wins}W/{st.sell_losses}L</code> SELL\n"
-            f"<b>REALIZED</b>  {pnl_dir} <b><code>{self._format_money(st.net_realized_pnl, ccy, signed=True)}</code></b>\n"
-            "──────────────────\n"
-            f"<b>TRADES</b>    <code>{st.trades_closed}</code> closed · <code>{open_now}</code> open · <code>{st.be_triggered_count}</code> BE{slip_txt}\n"
-            f"<b>SIGNALS</b>   <code>{st.total_analyses}</code> logged · <code>{st.actionable_signals}</code> setups"
-        )
+        lines = [
+            "<code>┌──────────────────────────┐</code>",
+            "<code>│</code>  <b>PERFORMANCE JOURNAL</b>     <code>│</code>",
+            "<code>└──────────────────────────┘</code>",
+            f"<b>WIN RATE</b>  <code>{wr_bar}</code> <b>{st.win_rate_pct:.1f}%</b>",
+            f"<b>RECORD</b>    <code>{st.wins}W / {st.losses}L</code>  │  <b>PF</b> <code>{pf_txt}</code>",
+            f"<b>SIDES</b>     <code>{st.buy_wins}W/{st.buy_losses}L</code> BUY · <code>{st.sell_wins}W/{st.sell_losses}L</code> SELL",
+            f"<b>REALIZED</b>  {pnl_dir} <b><code>{self._format_money(st.net_realized_pnl, ccy, signed=True)}</code></b>",
+            "──────────────────",
+            f"<b>TRADES</b>    <code>{st.trades_closed}</code> closed · <code>{open_now}</code> open · <code>{st.be_triggered_count}</code> BE{slip_txt}",
+        ]
+        if man.trades_closed > 0:
+            man_pf = "∞" if man.profit_factor >= 99.0 else f"{man.profit_factor:.2f}"
+            man_dir = "▲" if man.net_realized_pnl >= 0 else "▼"
+            comb_pnl = st.net_realized_pnl + man.net_realized_pnl
+            comb_dir = "▲" if comb_pnl >= 0 else "▼"
+            lines.append(
+                f"<b>MANUAL</b>    <code>{man.wins}W/{man.losses}L ({man.win_rate_pct:.1f}%)</code> · <b>PF</b> <code>{man_pf}</code> · {man_dir} <code>{self._format_money(man.net_realized_pnl, ccy, signed=True)}</code>"
+            )
+            lines.append(
+                f"<b>COMBINED</b>  {comb_dir} <code>{self._format_money(comb_pnl, ccy, signed=True)}</code>"
+            )
+        lines.append(f"<b>SIGNALS</b>   <code>{st.total_analyses}</code> logged · <code>{st.actionable_signals}</code> setups")
+        return "\n".join(lines)
 
     def _status_keyboard(self, state: EaState | None = None) -> InlineKeyboardMarkup:
         rows: list[list[InlineKeyboardButton]] = []

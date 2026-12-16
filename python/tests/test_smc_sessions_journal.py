@@ -429,3 +429,30 @@ def test_macro_context_ote_second_bottom_and_journal_shadow(tmp_path: Path) -> N
     ).fetchone()
     conn2.close()
     assert row == ("BULLISH", "BULLISH", 0.24, 1, 1)
+
+
+def test_journal_separates_ea_and_manual_sources(tmp_path: Path) -> None:
+    from python.src.journal import TradeJournal
+    from python.src.schemas import EaClosedDeal
+
+    journal = TradeJournal(tmp_path / "journal_sources.db")
+    journal.sync_closed_deals(
+        "XAUUSDc",
+        [
+            EaClosedDeal(pos_id=1001, side="BUY", volume=0.40, close_price=3680.0, net_pnl=240.0, closed_at=1796800100, magic=20261114),
+            EaClosedDeal(pos_id=1002, side="SELL", volume=0.20, close_price=3685.0, net_pnl=-90.0, closed_at=1796800200, magic=0),
+        ],
+        active_tickets=set(),
+    )
+
+    ea = journal.get_stats(source="EA")
+    man = journal.get_stats(source="MANUAL")
+    all_st = journal.get_stats()
+
+    assert ea.trades_closed == 1 and ea.wins == 1 and ea.losses == 0 and ea.net_realized_pnl == 240.0
+    assert man.trades_closed == 1 and man.wins == 0 and man.losses == 1 and man.net_realized_pnl == -90.0
+    assert all_st.trades_closed == 2 and all_st.net_realized_pnl == 150.0
+
+    ctx = journal.format_learning_context()
+    assert "#1001" in ctx
+    assert "#1002" not in ctx

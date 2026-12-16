@@ -1254,6 +1254,96 @@ def test_keyraid_london_trend_only_blocks_counter_and_ny() -> None:
     assert res_lon_ct.allowed is False
 
 
+def test_loss_cooldown_ignores_manual_trades_magic_zero(tmp_path: Path) -> None:
+    import asyncio
+    from unittest.mock import patch
+    from python.src.bridge import Mt5Bridge
+    from python.src.config import Settings
+    from python.src.ml_engine import MlSignalRunner
+    from python.src.ml_features import FEATURE_COLUMNS, REGIME_COLUMNS, compute_features
+    from python.src.ml_regime import RegimeModel
+    from python.src.ml_trainer import TrainedBundle
+    from python.src.schemas import EaClosedDeal, MlMetricsSummary
+    from python.src.smc import SmcMlGateResult
+
+    m5_df = _bars(900, 300)
+    m15_df = _bars(700, 900)
+    feats = compute_features(m5_df, htf_df=m15_df)
+    reg = RegimeModel.fit(feats[list(REGIME_COLUMNS)].to_numpy(dtype=float))
+
+    class _DealsFeed(_FakeFeed):
+        def __init__(self, m15, m5, deals):
+            super().__init__(m15, m5)
+            self._deals = deals
+
+        def fetch_closed_deals(self, days: int | None = None):
+            return self._deals, set()
+
+    class _ConstProb:
+        def __init__(self, p1: float) -> None:
+            self._p1 = p1
+
+        def predict_proba(self, X):
+            return np.tile([1.0 - self._p1, self._p1], (len(X), 1))
+
+    class _FakeFeeds:
+        async def fetch_economic_calendar(self):
+            return []
+
+    settings = Settings(
+        _env_file=None,
+        ml_models_dir=tmp_path / "models",
+        mt5_common_files_dir=tmp_path / "bridge",
+        require_killzone=True,
+        ml_flash_spike_atr_mult=0.0,
+        ml_loss_cooldown_minutes=30,
+        ml_min_sl_usd=0.0,
+        ml_max_sl_usd=50.0,
+    )
+    bundle = TrainedBundle(
+        mode="M5_INTRADAY",
+        feature_cols=list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"],
+        regime_model=reg,
+        xgb_long=_ConstProb(0.65),
+        xgb_short=_ConstProb(0.25),
+        threshold=0.41,
+        metrics=MlMetricsSummary(
+            mode="M5_INTRADAY",
+            trained_at_unix=1700000000,
+            oos_trades=40,
+            oos_win_rate=0.65,
+            oos_profit_factor=2.0,
+            oos_net_pnl_usd=1000.0,
+            chosen_threshold=0.41,
+            verified_for_live=True,
+        ),
+    )
+    kz_time = datetime(2026, 11, 30, 8, 30, tzinfo=timezone.utc)
+    now_unix = int(kz_time.timestamp())
+    pass_gate = SmcMlGateResult(
+        allowed=True, path="inst_trend", reason="SMC OK [Trend]: test",
+        h1_trend="BULLISH", h1_pd=0.35, m15_trend="BULLISH", m15_pd=0.35,
+        factors=("BullOB",), confluence_score=0.70,
+    )
+
+    # 1) Manual BUY loss (magic=0, 5m ago) must NOT block MARKET_BUY
+    manual_loss = [EaClosedDeal(pos_id=201, side="BUY", volume=0.50, close_price=3650.0, net_pnl=-250.0, closed_at=now_unix - 300, magic=0)]
+    r_man = MlSignalRunner(settings, _DealsFeed(m15_df, m5_df, manual_loss), _FakeFeeds(), Mt5Bridge(settings.bridge_dir))
+    r_man._bundles["M5_INTRADAY"] = bundle
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
+        _, p_man, _ = asyncio.run(r_man.step_live_cycle("M5_INTRADAY", "auto", now_utc=kz_time))
+    assert p_man is not None and p_man.trade_allowed is True
+
+    # 2) EA BUY loss (magic=20261114, 5m ago) DOES block MARKET_BUY
+    ea_loss = [EaClosedDeal(pos_id=202, side="BUY", volume=0.50, close_price=3650.0, net_pnl=-250.0, closed_at=now_unix - 300, magic=20261114)]
+    r_ea = MlSignalRunner(settings, _DealsFeed(m15_df, m5_df, ea_loss), _FakeFeeds(), Mt5Bridge(settings.bridge_dir))
+    r_ea._bundles["M5_INTRADAY"] = bundle
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
+        _, p_ea, _ = asyncio.run(r_ea.step_live_cycle("M5_INTRADAY", "auto", now_utc=kz_time))
+    assert p_ea is not None and p_ea.trade_allowed is False
+    assert "Loss-only 30m same-side cooldown" in p_ea.reason
+
+
 
 
 

@@ -213,6 +213,15 @@ class Mt5Feed:
                 if attempt == 0:
                     self._reconnect()
 
+            in_magic_by_pos: dict[int, int] = {}
+            for d in raw_deals or []:
+                if getattr(d, "symbol", "") != self.symbol:
+                    continue
+                if int(getattr(d, "entry", -1)) == 0:
+                    pos_id = int(getattr(d, "position_id", 0))
+                    if pos_id > 0:
+                        in_magic_by_pos[pos_id] = int(getattr(d, "magic", 0))
+
             deals: list[EaClosedDeal] = []
             for d in raw_deals or []:
                 if getattr(d, "symbol", "") != self.symbol:
@@ -239,6 +248,7 @@ class Mt5Feed:
                         close_price=float(getattr(d, "price", 0.0)),
                         net_pnl=net_pnl,
                         closed_at=int(getattr(d, "time", 0)),
+                        magic=in_magic_by_pos.get(pos_id, int(getattr(d, "magic", 0))),
                     )
                 )
             return deals, active_tickets
