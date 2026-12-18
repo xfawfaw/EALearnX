@@ -98,6 +98,9 @@ def test_ml_models_and_settings_defaults(tmp_path):
     assert s.ml_recency_decay == 1.0
     assert s.ml_flash_spike_atr_mult == 2.8
     assert s.ml_loss_cooldown_minutes == 30
+    assert s.ml_sleeve2_enabled is True
+    assert s.ml_sleeve2_min_prob == 0.40
+    assert s.ml_sleeve2_min_gap == 0.03
 
 
 def test_dynamic_equity_lot_scaling(tmp_path) -> None:

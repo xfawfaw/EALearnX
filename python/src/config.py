@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     ml_recency_decay: float = Field(default=1.0, ge=0.0, le=5.0)
     ml_flash_spike_atr_mult: float = Field(default=2.8, ge=0.0, le=10.0)
     ml_loss_cooldown_minutes: int = Field(default=30, ge=0, le=240)
+    ml_sleeve2_enabled: bool = Field(default=True)
+    ml_sleeve2_min_prob: float = Field(default=0.40, ge=0.0, le=0.95)
+    ml_sleeve2_min_gap: float = Field(default=0.03, ge=0.0, le=0.50)
 
     # Exness HMR Guard & Post-News Continuation Module
     hmr_pre_news_minutes: int = Field(default=15, ge=0, le=120)

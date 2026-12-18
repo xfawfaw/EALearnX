@@ -36,7 +36,13 @@ from .schemas import (
     StrategyMode,
 )
 from .sessions import evaluate_session
-from .smc import compute_macro_context, df_to_ohlcv_bars, evaluate_smc_ml_gate
+from .sleeve2 import compute_qqe_mod, compute_supertrend, evaluate_sleeve2_bar
+from .smc import (
+    analyze_timeframe_structure,
+    compute_macro_context,
+    df_to_ohlcv_bars,
+    evaluate_smc_ml_gate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -208,12 +214,14 @@ class MlSignalRunner:
         smc_path = ""
         smc_h1_pd: float | None = None
         smc_factors: tuple[str, ...] = ()
+        h1_df: pd.DataFrame | None = None
+        h1_fetched = False
         if self.settings.ml_smc_gate_enabled and (long_ok or short_ok):
-            h1_df: pd.DataFrame | None = None
             try:
                 h1_df = self.mt5_feed.fetch_closed_bars("H1", 120)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("H1 fetch failed for SMC gate; using M15 fallback: %s", exc)
+            h1_fetched = True
             m15_smc_df = df if mode == "M15_PRECISION" else (htf_df if htf_df is not None else df)
             atr_smc = (
                 max(float(features_df["atr_14"].iloc[-1]), 0.5)
@@ -242,6 +250,56 @@ class MlSignalRunner:
                 smc_h1_pd = smc_gate.h1_pd
                 smc_factors = smc_gate.factors
                 alignment_notes.append(smc_gate.reason)
+
+        if (
+            not long_ok
+            and not short_ok
+            and mode == "M5_INTRADAY"
+            and self.settings.ml_sleeve2_enabled
+            and len(df) >= 25
+            and max(prob_long, prob_short) >= float(self.settings.ml_sleeve2_min_prob)
+            and abs(prob_long - prob_short) >= float(self.settings.ml_sleeve2_min_gap)
+        ):
+            opens_s2 = df["o"].to_numpy(dtype=float) if "o" in df.columns else df["open"].to_numpy(dtype=float)
+            highs_s2 = df["h"].to_numpy(dtype=float) if "h" in df.columns else df["high"].to_numpy(dtype=float)
+            lows_s2 = df["l"].to_numpy(dtype=float) if "l" in df.columns else df["low"].to_numpy(dtype=float)
+            closes_s2 = df["c"].to_numpy(dtype=float) if "c" in df.columns else df["close"].to_numpy(dtype=float)
+            st_dir_s2, st_line_s2 = compute_supertrend(highs_s2, lows_s2, closes_s2)
+            qqe_dir_s2 = compute_qqe_mod(closes_s2)
+            atr_arr_s2 = np.full(len(df), max(float(features_df["atr_14"].iloc[-1]), 0.5), dtype=float)
+            if not h1_fetched:
+                try:
+                    h1_df = self.mt5_feed.fetch_closed_bars("H1", 120)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("H1 fetch failed for Sleeve 2; using M15 fallback: %s", exc)
+                h1_fetched = True
+            h1_bars_s2 = df_to_ohlcv_bars(h1_df) if h1_df is not None else []
+            if len(h1_bars_s2) >= 10:
+                h1_trend_s2 = analyze_timeframe_structure(h1_bars_s2[-80:], "H1").trend
+            else:
+                fb_df = htf_df if htf_df is not None else df
+                fb_bars = df_to_ohlcv_bars(fb_df)
+                h1_trend_s2 = analyze_timeframe_structure(fb_bars[-80:], "M15").trend if len(fb_bars) >= 10 else "RANGING"
+            s2_res = evaluate_sleeve2_bar(
+                len(df) - 1,
+                opens_s2,
+                closes_s2,
+                atr_arr_s2,
+                st_dir_s2,
+                st_line_s2,
+                qqe_dir_s2,
+                h1_trend_s2,
+                prob_long,
+                prob_short,
+                ml_min_prob=float(self.settings.ml_sleeve2_min_prob),
+                ml_min_gap=float(self.settings.ml_sleeve2_min_gap),
+            )
+            if s2_res.allowed and s2_res.side is not None:
+                long_ok = s2_res.side == "LONG"
+                short_ok = s2_res.side == "SHORT"
+                smc_conf = s2_res.confluence_score
+                smc_path = "sleeve2_momentum"
+                alignment_notes = [s2_res.reason]
 
         order_intent: OrderIntent = "NONE"
         if long_ok:
@@ -394,7 +452,9 @@ class MlSignalRunner:
                     or (bool(pred.smc_path) and pred.smc_path != "inst_trend")
                     or ("Counter-CT" in pred.reason)
                 )
-                if active_side != sig_side:
+                if pred.smc_path == "sleeve2_momentum":
+                    blockers.append("Sleeve 2 does not pyramid on open positions")
+                elif active_side != sig_side:
                     blockers.append(
                         f"Pyramid direction mismatch: active {active_side} vs {sig_side}"
                     )
@@ -470,7 +530,7 @@ class MlSignalRunner:
                     blockers.append(
                         f"SL distance ${sl_dist:.2f} < ${self.settings.ml_min_sl_usd:.2f} volatility floor (RANGING blocked)"
                     )
-                elif win_prob < req_prob:
+                elif pred.smc_path != "sleeve2_momentum" and win_prob < req_prob:
                     blockers.append(
                         f"SL distance ${sl_dist:.2f} < ${self.settings.ml_min_sl_usd:.2f} volatility floor (P={win_prob:.2f} < {req_prob:.2f})"
                     )
@@ -613,6 +673,9 @@ class MlSignalRunner:
                 "recency_decay": self.settings.ml_recency_decay,
                 "flash_spike_atr_mult": self.settings.ml_flash_spike_atr_mult,
                 "loss_cooldown_minutes": self.settings.ml_loss_cooldown_minutes,
+                "sleeve2_enabled": self.settings.ml_sleeve2_enabled,
+                "sleeve2_min_prob": self.settings.ml_sleeve2_min_prob,
+                "sleeve2_min_gap": self.settings.ml_sleeve2_min_gap,
                 "b2_layering": True,
                 "cent_lot_min": self.settings.ml_cent_lot_min,
                 "cent_lot_max": self.settings.ml_cent_lot_max,

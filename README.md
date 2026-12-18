@@ -49,6 +49,7 @@ Live **Strategy A++** runs `M5_INTRADAY` with:
 - **Tiered Regime-Gated SL Window & Time-Stop:** Standard window **`$8.50–$15.00`** (`th = 0.42` in Kill-Zone). Tighter **`$6.00–$8.49`** setups are allowed **only** when HMM regime `!= RANGING` (`VOLATILE`/`TRENDING`) **and** winning ML probability `>= th + 0.04` (`0.46`). Blocks `< $6.00` and `> $15.00`; closes un-BE'd underwater positions after **`30 min`** (`InpPreBeTimeStopMin = 30`).
 - **Variant E Split-TP + B2 Layering (`TP1Done`-Gated):** Closes `50%` at TP1 (`0.90× ATR`, `+$0.30` Break-Even lock on runner), trails the remaining `50%` runner by `1.25 × ATR` (`M5_INTRADAY`), and allows up to `4` stacked same-side layers only once existing positions have both hit TP1 (`tp1_done`) and locked Break-Even (preventing premature layering on manual early BE).
 - **Session-Aware ML Gap Guard (`0.04` / NY `0.10`):** Requires `|P(win) - P(opp)| >= 0.04` in London & NY Late (`ml_min_prob_gap = 0.04`), tightening to **`>= 0.10`** during `12:00–17:00 UTC` (`19:00–00:00 WIB`, `ml_ny_min_prob_gap = 0.10`) to filter NY session chop while preserving high-conviction breakouts.
+- **Sleeve 2 Trend-Continuation Momentum (`S2-E` — `ml_sleeve2_enabled = True`):** When Sleeve 1 does not fire (e.g. one-way trend waterfalls blocked by `H1 P/D` or NY `0.10` gap) and no position is open, [sleeve2.py](python/src/sleeve2.py) triggers a single non-pyramiding Kill-Zone entry on a fresh **QQE MOD (`6,5,3`)** momentum flip aligned with **Supertrend (`20, hl2, 3.8`)**, **H1 trend**, M5 candle body, and light ML directional agreement (`P(win) >= 0.40`, `gap >= 0.03`), inheriting the same `$6.00–$15.00` SL bounds, flash-spike guard, `30m` loss cooldown, and Variant E exits.
 - **Dynamic Equity-Scaled Cent Lots (Option A++):** Base **`0.42–0.56`** Cent lots (`60%` SMC confluence + `40%` ML edge) multiplied by `clamp(Equity / 5000.0, 0.50, 1.50)` — auto-scaling from `0.21–0.28` in drawdown, `0.42–0.56` at `5,000 USC`, up to **`0.63–0.84`** hard cap at `7,500+ USC`, capped at **`<= 9.0%` equity risk per trade** (`InpMaxRiskPerTradePct` / `ml_max_risk_per_trade_pct`) on wide stops and displayed live on MT5 (`Scale: X.XXx`) and Telegram.
 
 | Parameter | `M5_INTRADAY` (`M5 B2` — Live) | `M15_PRECISION` (`M15 B2`) |
@@ -197,6 +198,7 @@ With Exness MT5 open and logged in:
 | `ml_killzone_threshold_floor` / `cap` | `0.41` / `0.42` | [config.py](python/src/config.py) |
 | `ml_off_killzone_threshold_boost` | `+0.02` | [config.py](python/src/config.py) |
 | `ml_min_prob_gap` / `ml_ny_min_prob_gap` | `0.04` / `0.10` | [config.py](python/src/config.py) |
+| `ml_sleeve2_enabled` / `min_prob` / `min_gap` | `True` / `0.40` / `0.03` | [config.py](python/src/config.py) |
 
 </details>
 

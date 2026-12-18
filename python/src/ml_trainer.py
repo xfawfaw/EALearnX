@@ -34,7 +34,8 @@ from python.src.ml_features import FEATURE_COLUMNS, REGIME_COLUMNS, compute_feat
 from python.src.ml_regime import RegimeModel
 from python.src.schemas import MlMetricsSummary, StrategyMode
 from python.src.sessions import evaluate_session
-from python.src.smc import evaluate_smc_ml_gate
+from python.src.sleeve2 import compute_qqe_mod, compute_supertrend, evaluate_sleeve2_bar
+from python.src.smc import analyze_timeframe_structure, df_to_ohlcv_bars, evaluate_smc_ml_gate
 
 logger = logging.getLogger(__name__)
 
@@ -651,6 +652,9 @@ def _simulate_finalized_oos_components(
     ny_min_prob_gap: float = 0.0,
     flash_spike_atr_mult: float = 0.0,
     loss_cooldown_minutes: int = 0,
+    sleeve2_enabled: bool = False,
+    sleeve2_min_prob: float = 0.40,
+    sleeve2_min_gap: float = 0.03,
 ) -> tuple[int, int, float, float, float]:
     """Simulate finalized strategy and return (trades, win_count, gross_profit, gross_loss, net_pnl)."""
     start_idx = slice_obj.start or 0
@@ -663,8 +667,17 @@ def _simulate_finalized_oos_components(
     highs = features_df["h"].to_numpy(dtype=float)
     lows = features_df["l"].to_numpy(dtype=float)
     closes = features_df["c"].to_numpy(dtype=float)
+    opens = features_df["o"].to_numpy(dtype=float) if "o" in features_df.columns else closes
     atrs = np.maximum(features_df["atr_14"].to_numpy(dtype=float), 0.5)
     ts_arr = features_df["t"].to_numpy(dtype=np.int64)
+    use_s2 = bool(sleeve2_enabled and mode == "M5_INTRADAY")
+    if use_s2:
+        st_dir, st_line = compute_supertrend(highs, lows, closes)
+        qqe_dir = compute_qqe_mod(closes)
+    else:
+        st_dir = np.empty(0, dtype=int)
+        st_line = np.empty(0, dtype=float)
+        qqe_dir = np.empty(0, dtype=int)
     htf_diff = (
         features_df["htf_ema_21_50_diff"].to_numpy(dtype=float)
         if (use_htf_veto and mode == "M5_INTRADAY" and "htf_ema_21_50_diff" in features_df.columns)
@@ -756,51 +769,102 @@ def _simulate_finalized_oos_components(
             if short_ok and hd > 0.0:
                 short_ok = False
         if not long_ok and not short_ok:
-            continue
-
-        take_long = long_ok
-        side_str = "LONG" if take_long else "SHORT"
-        if open_positions:
-            if open_positions[0]["side"] != side_str:
+            if not use_s2 or open_positions:
                 continue
-            if not sess.in_killzone:
-                continue
-        elif loss_cooldown_bars > 0 and (idx - last_loss_exit_idx[side_str]) < loss_cooldown_bars:
-            continue
 
-        wp, op = (pl, ps) if take_long else (ps, pl)
+        take_long = False
+        side_str = "LONG"
+        wp = 0.0
+        eff_th_for_lot = eff_th
         smc_conf = 0.5
-        if smc_gate_enabled:
-            if mode == "M15_PRECISION":
-                m15_end = idx + 1
+
+        if long_ok or short_ok:
+            take_long = long_ok
+            side_str = "LONG" if take_long else "SHORT"
+            if open_positions:
+                if open_positions[0]["side"] != side_str:
+                    continue
+                if not sess.in_killzone:
+                    continue
+            elif loss_cooldown_bars > 0 and (idx - last_loss_exit_idx[side_str]) < loss_cooldown_bars:
+                continue
+
+            wp, op = (pl, ps) if take_long else (ps, pl)
+            if smc_gate_enabled:
+                if mode == "M15_PRECISION":
+                    m15_end = idx + 1
+                else:
+                    m15_end = int(np.searchsorted(m15_times, ts - 600, side="right"))
+                if m15_end < 20:
+                    continue
+                m15_win = m15_src.iloc[max(0, m15_end - 80) : m15_end]
+                atr_m15 = float(m15_atrs[m15_end - 1]) if m15_atrs is not None else None
+                h1_win = None
+                if h1_times is not None:
+                    h1_end = int(np.searchsorted(h1_times, ts - 3300, side="right"))
+                    if h1_end >= 10:
+                        h1_win = h1_df.iloc[max(0, h1_end - 80) : h1_end]  # type: ignore[union-attr]
+                gate = evaluate_smc_ml_gate(
+                    side_str,
+                    m15_win,
+                    h1_win,
+                    wp,
+                    op,
+                    atr_m15=atr_m15,
+                    check_headwind=not bool(open_positions),
+                )
+                if not gate.allowed or (open_positions and gate.path != "inst_trend"):
+                    if not use_s2 or open_positions:
+                        continue
+                    long_ok = False
+                    short_ok = False
+                else:
+                    smc_conf = gate.confluence_score
             else:
-                m15_end = int(np.searchsorted(m15_times, ts - 600, side="right"))
+                pass
+
+        if not long_ok and not short_ok:
+            if not use_s2 or open_positions:
+                continue
+            m15_end = int(np.searchsorted(m15_times, ts - 600, side="right"))
             if m15_end < 20:
                 continue
             m15_win = m15_src.iloc[max(0, m15_end - 80) : m15_end]
-            atr_m15 = float(m15_atrs[m15_end - 1]) if m15_atrs is not None else None
             h1_win = None
             if h1_times is not None:
-                h1_end = int(np.searchsorted(h1_times, ts - 2700, side="right"))
+                h1_end = int(np.searchsorted(h1_times, ts - 3300, side="right"))
                 if h1_end >= 10:
                     h1_win = h1_df.iloc[max(0, h1_end - 80) : h1_end]  # type: ignore[union-attr]
-            gate = evaluate_smc_ml_gate(
-                side_str,
-                m15_win,
-                h1_win,
-                wp,
-                op,
-                atr_m15=atr_m15,
-                check_headwind=not bool(open_positions),
+            h1_src_bars = df_to_ohlcv_bars(h1_win if h1_win is not None else m15_win)
+            if len(h1_src_bars) < 10:
+                continue
+            h1_trend = analyze_timeframe_structure(h1_src_bars, "H1" if h1_win is not None else "M15").trend
+            s2 = evaluate_sleeve2_bar(
+                idx,
+                opens,
+                closes,
+                atrs,
+                st_dir,
+                st_line,
+                qqe_dir,
+                h1_trend,
+                pl,
+                ps,
+                ml_min_prob=sleeve2_min_prob,
+                ml_min_gap=sleeve2_min_gap,
             )
-            if not gate.allowed:
+            if not s2.allowed or s2.side is None:
                 continue
-            if open_positions and gate.path != "inst_trend":
+            side_str = s2.side
+            if loss_cooldown_bars > 0 and (idx - last_loss_exit_idx[side_str]) < loss_cooldown_bars:
                 continue
-            smc_conf = gate.confluence_score
+            take_long = side_str == "LONG"
+            wp = pl if take_long else ps
+            eff_th_for_lot = kz_base
+            smc_conf = s2.confluence_score
 
         if cent_lot_min > 0.0 and cent_lot_max >= cent_lot_min:
-            ml_edge = min(1.0, max(0.0, (wp - eff_th) / 0.15))
+            ml_edge = min(1.0, max(0.0, (wp - eff_th_for_lot) / 0.15))
             scale = min(1.0, max(0.0, 0.60 * smc_conf + 0.40 * ml_edge))
             lot = round(cent_lot_min + scale * (cent_lot_max - cent_lot_min), 2)
         else:
@@ -867,6 +931,9 @@ def simulate_finalized_oos_backtest(
     ny_min_prob_gap: float = 0.0,
     flash_spike_atr_mult: float = 0.0,
     loss_cooldown_minutes: int = 0,
+    sleeve2_enabled: bool = False,
+    sleeve2_min_prob: float = 0.40,
+    sleeve2_min_gap: float = 0.03,
 ) -> tuple[int, float, float, float]:
     """Simulate full finalized strategy (V3 SMC + KZ/Off-KZ threshold + Variant E + B2 Layering)."""
     trades, win_cnt, gp, gl, net_pnl = _simulate_finalized_oos_components(
@@ -898,6 +965,9 @@ def simulate_finalized_oos_backtest(
         ny_min_prob_gap=ny_min_prob_gap,
         flash_spike_atr_mult=flash_spike_atr_mult,
         loss_cooldown_minutes=loss_cooldown_minutes,
+        sleeve2_enabled=sleeve2_enabled,
+        sleeve2_min_prob=sleeve2_min_prob,
+        sleeve2_min_gap=sleeve2_min_gap,
     )
     if trades == 0:
         return 0, 0.0, 0.0, 0.0
@@ -1212,6 +1282,9 @@ def train_and_validate_mode(
     recency_decay: float = 0.0,
     flash_spike_atr_mult: float = 0.0,
     loss_cooldown_minutes: int = 0,
+    sleeve2_enabled: bool = False,
+    sleeve2_min_prob: float = 0.40,
+    sleeve2_min_gap: float = 0.03,
 ) -> TrainedBundle:
     """Train regime & direction models, run walk-forward OOS validation, and apply gating/rollback."""
     models_dir = Path(models_dir)
@@ -1366,6 +1439,9 @@ def train_and_validate_mode(
             "ny_min_prob_gap": ny_min_prob_gap,
             "flash_spike_atr_mult": flash_spike_atr_mult,
             "loss_cooldown_minutes": loss_cooldown_minutes,
+            "sleeve2_enabled": sleeve2_enabled,
+            "sleeve2_min_prob": sleeve2_min_prob,
+            "sleeve2_min_gap": sleeve2_min_gap,
         }
         oos_trades, oos_wr, oos_pf, oos_net_pnl, best_th = _evaluate_3fold_finalized_oos(
             features_df,
@@ -1432,6 +1508,9 @@ def train_and_validate_mode(
             "ny_min_prob_gap": ny_min_prob_gap,
             "flash_spike_atr_mult": flash_spike_atr_mult,
             "loss_cooldown_minutes": loss_cooldown_minutes,
+            "sleeve2_enabled": sleeve2_enabled,
+            "sleeve2_min_prob": sleeve2_min_prob,
+            "sleeve2_min_gap": sleeve2_min_gap,
         }
         best_th = search_best_finalized_threshold(
             features_df,

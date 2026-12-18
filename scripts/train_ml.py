@@ -41,7 +41,8 @@ def main() -> int:
         f"Finalized Rules: V3_SMC={settings.ml_smc_gate_enabled} | Th(KZ/Off)={settings.ml_killzone_threshold_floor:.2f}/{settings.ml_killzone_threshold_floor + settings.ml_off_killzone_threshold_boost:.2f} | "
         f"B2_Layer=True | Lots={settings.ml_cent_lot_min:.2f}-{settings.ml_cent_lot_max:.2f} | "
         f"SL=${settings.ml_tiered_min_sl_usd:.2f}/${settings.ml_min_sl_usd:.2f}-${settings.ml_max_sl_usd:.2f} | "
-        f"Gap={settings.ml_min_prob_gap:.2f}/NY={settings.ml_ny_min_prob_gap:.2f} | Decay={settings.ml_recency_decay:.1f} | PreBE_TS={settings.ml_pre_be_timestop_minutes}m"
+        f"Gap={settings.ml_min_prob_gap:.2f}/NY={settings.ml_ny_min_prob_gap:.2f} | Decay={settings.ml_recency_decay:.1f} | PreBE_TS={settings.ml_pre_be_timestop_minutes}m | "
+        f"Sleeve2={settings.ml_sleeve2_enabled}({settings.ml_sleeve2_min_prob:.2f}/{settings.ml_sleeve2_min_gap:.2f})"
     )
     print(f"Models output dir : {models_dir}")
     print("-" * 78)
@@ -68,6 +69,9 @@ def main() -> int:
         "recency_decay": settings.ml_recency_decay,
         "flash_spike_atr_mult": settings.ml_flash_spike_atr_mult,
         "loss_cooldown_minutes": settings.ml_loss_cooldown_minutes,
+        "sleeve2_enabled": settings.ml_sleeve2_enabled,
+        "sleeve2_min_prob": settings.ml_sleeve2_min_prob,
+        "sleeve2_min_gap": settings.ml_sleeve2_min_gap,
         "b2_layering": True,
         "cent_lot_min": settings.ml_cent_lot_min,
         "cent_lot_max": settings.ml_cent_lot_max,
