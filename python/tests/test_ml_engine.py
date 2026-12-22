@@ -1514,6 +1514,73 @@ def test_ny_counter_trend_blocked_while_london_allowed(tmp_path) -> None:
     assert "blocked_ny_counter" in p_ny.reason
 
 
+def test_step_live_cycle_skips_predict_mode_when_peek_bar_unchanged(tmp_path) -> None:
+    from unittest.mock import MagicMock
+    from python.src.schemas import MlPrediction
+
+    m5_df = _bars(350, 300)
+    m15_df = _bars(350, 900)
+    bar_ts = int(m5_df["t"].iloc[-1])
+
+    class _PeekFeed(_FakeFeed):
+        def __init__(self, m15, m5, ts_val):
+            super().__init__(m15, m5)
+            self.ts_val = ts_val
+            self.peek_calls = 0
+
+        def fetch_latest_closed_bar_time(self, timeframe: str = "M5") -> int | None:
+            self.peek_calls += 1
+            return self.ts_val
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_models_dir=tmp_path / "models",
+        require_killzone=False,
+        ml_h4_ranging_veto=False,
+    )
+    feed = _PeekFeed(m15_df, m5_df, bar_ts)
+    runner = MlSignalRunner(settings, feed, _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
+    runner._bundles["INTRADAY_MODE"] = object()  # type: ignore[assignment]
+
+    pred = MlPrediction(
+        mode="INTRADAY_MODE",
+        bar_time_unix=bar_ts,
+        timeframe="M5",
+        regime="TRENDING",
+        prob_long=0.40,
+        prob_short=0.38,
+        threshold=0.41,
+        order_intent="NONE",
+        confidence=40,
+        entry_price=3850.0,
+        sl_price=0.0,
+        tp_price=0.0,
+        verified_for_live=True,
+    )
+    mock_predict = MagicMock(return_value=(pred, m5_df))
+    runner.predict_mode = mock_predict
+
+    # First bar close -> runs predict_mode once
+    _, _, emitted1 = asyncio.run(runner.step_live_cycle("INTRADAY_MODE", "auto"))
+    assert emitted1 is True
+    assert mock_predict.call_count == 1
+
+    # Unchanged closed bar -> peek short-circuits, predict_mode NOT called
+    _, _, emitted2 = asyncio.run(runner.step_live_cycle("INTRADAY_MODE", "auto"))
+    assert emitted2 is False
+    assert feed.peek_calls == 1
+    assert mock_predict.call_count == 1
+
+    # New closed bar -> predict_mode runs immediately
+    new_ts = bar_ts + 300
+    feed.ts_val = new_ts
+    mock_predict.return_value = (pred.model_copy(update={"bar_time_unix": new_ts}), m5_df)
+    _, _, emitted3 = asyncio.run(runner.step_live_cycle("INTRADAY_MODE", "auto"))
+    assert emitted3 is True
+    assert mock_predict.call_count == 2
+
+
 
 
 

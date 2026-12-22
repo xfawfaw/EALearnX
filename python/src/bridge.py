@@ -39,16 +39,17 @@ class Mt5Bridge:
         tmp_path = target.with_name(f"{target.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
         payload = json.dumps(data, ensure_ascii=False, indent=2)
         last_exc: Exception | None = None
+        backoffs = (0.015, 0.025, 0.040, 0.060, 0.080, 0.100, 0.120)
         try:
-            for attempt in range(5):
+            for attempt in range(8):
                 try:
                     tmp_path.write_text(payload, encoding="utf-8")
                     os.replace(tmp_path, target)
                     return target
                 except (PermissionError, OSError) as exc:
                     last_exc = exc
-                    if attempt < 4:
-                        time.sleep(0.05 * (attempt + 1))
+                    if attempt < len(backoffs):
+                        time.sleep(backoffs[attempt])
         finally:
             if tmp_path.exists():
                 try:
@@ -64,7 +65,7 @@ class Mt5Bridge:
         if not path.exists():
             return None
         last_exc: Exception | None = None
-        for attempt in range(3):
+        for attempt in range(5):
             try:
                 raw = path.read_text(encoding="utf-8-sig").strip()
                 if not raw:
@@ -72,8 +73,8 @@ class Mt5Bridge:
                 return json.loads(raw)
             except (PermissionError, OSError, json.JSONDecodeError) as exc:
                 last_exc = exc
-                if attempt < 2:
-                    time.sleep(0.05)
+                if attempt < 4:
+                    time.sleep(0.015 * (attempt + 1))
         logger.warning("Failed reading %s: %s", path.name, last_exc)
         return None
 

@@ -21,7 +21,6 @@ warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"hmmlearn
 
 from hmmlearn.hmm import GaussianHMM
 import numpy as np
-from scipy.special import logsumexp
 from sklearn.preprocessing import StandardScaler
 
 from python.src.ml_features import REGIME_COLUMNS
@@ -171,21 +170,21 @@ class RegimeModel:
         log_emissions = self.hmm._compute_log_likelihood(X_scaled)
         n_samples, n_states = log_emissions.shape
 
-        log_start = np.log(np.maximum(self.hmm.startprob_, EPS))
-        log_trans = np.log(np.maximum(self.hmm.transmat_, EPS))
+        start_prob = np.maximum(self.hmm.startprob_, EPS)
+        trans = np.maximum(self.hmm.transmat_, EPS)
+        max_le = np.max(log_emissions, axis=1, keepdims=True)
+        emiss = np.exp(log_emissions - max_le)
 
-        log_alpha = np.empty((n_samples, n_states), dtype=float)
+        raw_probs = np.empty((n_samples, n_states), dtype=float)
         # t = 0 (first bar)
-        log_alpha[0] = log_start + log_emissions[0]
-        log_alpha[0] -= logsumexp(log_alpha[0])
+        alpha = start_prob * emiss[0]
+        raw_probs[0] = alpha / max(float(alpha.sum()), EPS)
 
-        # Forward recursive filtering
+        # Forward recursive filtering in normalized probability space (zero underflow, <1ms)
         for t in range(1, n_samples):
-            for j in range(n_states):
-                log_alpha[t, j] = log_emissions[t, j] + logsumexp(log_alpha[t - 1] + log_trans[:, j])
-            log_alpha[t] -= logsumexp(log_alpha[t])
+            alpha = (raw_probs[t - 1] @ trans) * emiss[t]
+            raw_probs[t] = alpha / max(float(alpha.sum()), EPS)
 
-        raw_probs = np.exp(log_alpha)
         # Numerical normalization
         row_sums = raw_probs.sum(axis=1, keepdims=True)
         raw_probs = raw_probs / np.maximum(row_sums, EPS)

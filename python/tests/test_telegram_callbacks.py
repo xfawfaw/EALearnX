@@ -1246,6 +1246,69 @@ def test_stats_account_switcher_callbacks(tmp_path: Path) -> None:
     assert "+400.00 USC" in edited[-1][0]
 
 
+def test_watch_ea_state_job_mtime_gating(tmp_path: Path) -> None:
+    import json
+    import time as _time
+    from unittest.mock import MagicMock
+
+    settings = Settings(
+        _env_file=None,
+        mt5_common_files_dir=tmp_path / "bridge",
+        journal_db_path=tmp_path / "journal.db",
+        runtime_state_path=tmp_path / "runtime_state.json",
+        telegram_bot_token="123:test",
+        telegram_allowed_user_ids=[12345],
+    )
+    bridge = Mt5Bridge(settings.bridge_dir)
+    bridge.ensure_dir()
+    state_data = {
+        "updated_at_unix": int(_time.time()),
+        "symbol": "XAUUSDc",
+        "digits": 3,
+        "bid": 3600.0,
+        "ask": 3600.2,
+        "spread_usd": 0.2,
+        "currency": "USC",
+        "balance": 3000.0,
+        "equity": 3000.0,
+        "free_margin": 3000.0,
+        "daily_pnl_usd": 0.0,
+        "paused": False,
+        "daily_halt": False,
+        "hmr_blackout": False,
+        "positions": [],
+        "pending_orders": [],
+        "closed_deals": [],
+    }
+    bridge.state_path.write_text(json.dumps(state_data), encoding="utf-8")
+
+    ctrl = TelegramController(
+        settings=settings,
+        bridge=bridge,
+        analyst=MagicMock(),
+        journal=TradeJournal(settings.journal_db_path),
+    )
+    real_read = bridge.read_ea_state
+    read_spy = MagicMock(side_effect=real_read)
+    ctrl.bridge.read_ea_state = read_spy  # type: ignore[method-assign]
+    ctx = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+
+    # 1st call: reads and initializes
+    asyncio.run(ctrl.watch_ea_state_job(ctx))  # type: ignore[arg-type]
+    assert read_spy.call_count == 1
+
+    # 2nd call with unchanged file: skipped via mtime+size check
+    asyncio.run(ctrl.watch_ea_state_job(ctx))  # type: ignore[arg-type]
+    assert read_spy.call_count == 1
+
+    # Rewrite with updated payload (different size/mtime): triggers read immediately
+    state_data["equity"] = 3050.55
+    state_data["updated_at_unix"] = int(_time.time()) + 1
+    bridge.state_path.write_text(json.dumps(state_data), encoding="utf-8")
+    asyncio.run(ctrl.watch_ea_state_job(ctx))  # type: ignore[arg-type]
+    assert read_spy.call_count == 2
+
+
 
 
 

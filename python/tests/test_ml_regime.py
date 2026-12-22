@@ -164,3 +164,35 @@ def test_regime_fit_stable_under_shift_and_atr_tiebreak():
     means0 = m0.scaler.inverse_transform(m0.hmm.means_)[list(m0.state_indices)]
     means3 = m3.scaler.inverse_transform(m3.hmm.means_)[list(m3.state_indices)]
     np.testing.assert_allclose(means0[:, 1:], means3[:, 1:], rtol=0.10)
+
+
+def test_predict_proba_causal_matches_logsumexp_reference_and_is_fast():
+    import time
+    from scipy.special import logsumexp
+
+    X = _synthetic_regime_matrix(100)  # 300 bars
+    model = RegimeModel.fit(X[:200], random_state=42)
+
+    X_scaled = model.scaler.transform(X)
+    log_emissions = model.hmm._compute_log_likelihood(X_scaled)
+    n_samples, n_states = log_emissions.shape
+    log_start = np.log(np.maximum(model.hmm.startprob_, 1e-12))
+    log_trans = np.log(np.maximum(model.hmm.transmat_, 1e-12))
+    log_alpha = np.empty((n_samples, n_states), dtype=float)
+    log_alpha[0] = log_start + log_emissions[0]
+    log_alpha[0] -= logsumexp(log_alpha[0])
+    for t in range(1, n_samples):
+        for j in range(n_states):
+            log_alpha[t, j] = log_emissions[t, j] + logsumexp(log_alpha[t - 1] + log_trans[:, j])
+        log_alpha[t] -= logsumexp(log_alpha[t])
+    ref_raw = np.exp(log_alpha)
+    ti, ri, vi = model.state_indices
+    ref = np.column_stack([ref_raw[:, ti], ref_raw[:, ri], ref_raw[:, vi]])
+    ref /= ref.sum(axis=1, keepdims=True)
+
+    t0 = time.perf_counter()
+    probs, _ = model.predict_proba_causal(X[:290])
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    np.testing.assert_allclose(probs, ref[:290], rtol=1e-9, atol=1e-9)
+    assert elapsed_ms < 15.0

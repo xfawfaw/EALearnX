@@ -427,13 +427,21 @@ class MlSignalRunner:
             return (None, None, False)
 
         now_dt = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        spec = MODE_SPECS[mode]
+
+        last_bar_ts = self._last_emitted_bar_ts.get(mode)
+        peek_fn = getattr(self.mt5_feed, "fetch_latest_closed_bar_time", None)
+        if last_bar_ts is not None and callable(peek_fn):
+            latest_bar_ts = await asyncio.to_thread(peek_fn, spec.timeframe)
+            if latest_bar_ts is not None and latest_bar_ts == last_bar_ts:
+                return (None, None, False)
+
         pred, feat_df = await asyncio.to_thread(self.predict_mode, mode, now_dt)
 
         if self._last_emitted_bar_ts.get(mode) == pred.bar_time_unix:
             return (pred, None, False)
 
         self._last_emitted_bar_ts[mode] = pred.bar_time_unix
-        spec = MODE_SPECS[mode]
         now_unix = int(now_dt.timestamp())
 
         session = evaluate_session(now_dt)

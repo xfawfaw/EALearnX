@@ -24,7 +24,7 @@ enum ENUM_LOT_MODE
 input group "=== General & Bridge ==="
 input long   InpMagicNumber         = 20261114;      // Magic Number
 input string InpBridgeFolder        = "EA-LearningX";// Subfolder inside Common\Files
-input int    InpTimerSeconds        = 2;             // Bridge poll & state sync interval (sec)
+input int    InpTimerSeconds        = 1;             // Bridge poll & state sync interval (sec)
 
 input group "=== Risk & Exness Safety ==="
 input ENUM_LOT_MODE InpLotMode            = LOT_DYNAMIC_RISK; // Lot Sizing Mode
@@ -82,6 +82,10 @@ bool     g_daily_halt       = false;
 double   g_last_cmd_hash    = 0.0;
 long     g_last_cmd_ts      = 0;
 datetime g_last_context_bar = 0;
+ulong    g_last_bridge_poll_ms = 0;
+string   g_cached_closed_deals_json = "[]";
+long     g_last_deals_refresh_utc   = 0;
+int      g_last_deals_pos_count     = -1;
 
 //+------------------------------------------------------------------+
 //| Helper: Normalize price to symbol digits & tick size             |
@@ -976,6 +980,9 @@ void ProcessCommands()
       SetHeldPosition((ulong)cmd_ticket, true);
    else if(action == "UNHOLD_TICKET" && cmd_ticket > 0)
       SetHeldPosition((ulong)cmd_ticket, false);
+
+   ExportEaState(true);
+   UpdateChartComment();
   }
 
 //+------------------------------------------------------------------+
@@ -1187,6 +1194,8 @@ void ProcessAiSignal()
                  }
               }
            }
+         ExportEaState(true);
+         UpdateChartComment();
         }
      }
    else if(intent == "BUY_LIMIT" || intent == "SELL_LIMIT")
@@ -1248,7 +1257,11 @@ void ProcessAiSignal()
       if(!ok)
          PrintFormat("[EA-LearningX] %s failed: %s", intent, g_trade.ResultRetcodeDescription());
       else
+        {
          PrintFormat("[EA-LearningX] %s placed @ %.2f lots=%.2f sl=%.2f tp=%.2f", intent, limit_price, lots, sl_price, tp_price);
+         ExportEaState(false);
+         UpdateChartComment();
+        }
      }
   }
 
@@ -1353,7 +1366,7 @@ string BuildClosedDealsJson()
 //+------------------------------------------------------------------+
 //| Export live EA & Account State to ea_state.json                  |
 //+------------------------------------------------------------------+
-void ExportEaState()
+void ExportEaState(const bool force_deals = false)
   {
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
@@ -1440,10 +1453,22 @@ void ExportEaState()
       hmr_active ? "true" : "false",
       JsonEscape(g_last_signal_id),
       JsonEscape(g_last_command_id),
-      pos_json, ord_json, BuildClosedDealsJson()
+      pos_json, ord_json,
+      GetClosedDealsJsonCached(now_utc, PositionsTotal(), force_deals)
    );
 
    WriteCommonUtf8File(g_state_path, json);
+  }
+
+string GetClosedDealsJsonCached(const long now_utc, const int cur_pos_total, const bool force_deals)
+  {
+   if(force_deals || cur_pos_total != g_last_deals_pos_count || (now_utc - g_last_deals_refresh_utc) >= 30)
+     {
+      g_cached_closed_deals_json = BuildClosedDealsJson();
+      g_last_deals_pos_count     = cur_pos_total;
+      g_last_deals_refresh_utc   = now_utc;
+     }
+   return g_cached_closed_deals_json;
   }
 
 //+------------------------------------------------------------------+
@@ -1564,7 +1589,7 @@ int OnInit()
    LoadDailyRiskState();
    UpdateDailyRiskState();
    ExportMarketContext(true);
-   ExportEaState();
+   ExportEaState(true);
    UpdateChartComment();
 
    EventSetTimer(MathMax(1, InpTimerSeconds));
@@ -1587,8 +1612,13 @@ void OnDeinit(const int reason)
 void OnTick()
   {
    UpdateDailyRiskState();
-   ProcessCommands();
-   ProcessAiSignal();
+   ulong now_ms = GetTickCount64();
+   if(now_ms - g_last_bridge_poll_ms >= 200)
+     {
+      g_last_bridge_poll_ms = now_ms;
+      ProcessCommands();
+      ProcessAiSignal();
+     }
    ManageOpenPositions();
    ExportMarketContext(false);
   }
@@ -1599,11 +1629,12 @@ void OnTick()
 void OnTimer()
   {
    UpdateDailyRiskState();
+   g_last_bridge_poll_ms = GetTickCount64();
    ProcessCommands();
    ProcessAiSignal();
    ManageOpenPositions();
    ExportMarketContext(false);
-   ExportEaState();
+   ExportEaState(false);
    UpdateChartComment();
   }
 //+------------------------------------------------------------------+

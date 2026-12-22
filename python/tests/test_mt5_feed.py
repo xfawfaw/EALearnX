@@ -288,3 +288,27 @@ def test_mt5_feed_fetch_closed_deals_filters_and_maps_side_and_active():
     assert deals[1].side == "BUY"
     assert deals[1].net_pnl == -81.0
 
+
+def test_mt5_feed_peek_latest_closed_bar_time_and_caches_symbol_select():
+    class _CountingMt5(_FakeMt5):
+        def __init__(self):
+            super().__init__()
+            self.select_calls = 0
+
+        def symbol_select(self, symbol, enable):
+            self.select_calls += 1
+            return True
+
+    fake = _CountingMt5()
+    feed = Mt5Feed(symbol="XAUUSDm", mt5_module=fake)
+
+    ts1 = feed.fetch_latest_closed_bar_time("M5")
+    ts2 = feed.fetch_latest_closed_bar_time("M5")
+    assert ts1 == 1700000000
+    assert ts2 == 1700000000
+    assert fake.calls[-1] == ("XAUUSDm", _FakeMt5.TIMEFRAME_M5, 1, 1)
+    assert fake.select_calls == 1
+
+    feed.fetch_closed_bars("M5", 10)
+    assert fake.select_calls == 1
+

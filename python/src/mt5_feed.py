@@ -36,6 +36,7 @@ class Mt5Feed:
         self.symbol = symbol
         self._mt5 = mt5_module
         self._initialized = False
+        self._symbol_selected = False
 
     def _ensure_initialized(self) -> None:
         """Ensure MetaTrader5 connection is initialized and valid."""
@@ -67,13 +68,56 @@ class Mt5Feed:
                 except Exception as exc:
                     logger.warning("Error during MT5 shutdown: %s", exc)
             self._initialized = False
+            self._symbol_selected = False
 
     def _reconnect(self) -> None:
         """Reset dead MT5 IPC session and re-initialize."""
         logger.warning("MT5 IPC error detected for '%s'; attempting automatic reconnect...", self.symbol)
         self.shutdown()
         self._initialized = False
+        self._symbol_selected = False
         self._ensure_initialized()
+
+    def _ensure_symbol_selected(self) -> bool:
+        """Select self.symbol once per MT5 session instead of every IPC call."""
+        if self._symbol_selected:
+            return True
+        if self._mt5.symbol_select(self.symbol, True):
+            self._symbol_selected = True
+            return True
+        return False
+
+    def fetch_latest_closed_bar_time(self, timeframe: TimeframeStr = "M5") -> int | None:
+        """Fast 0.04ms peek of the latest closed bar timestamp (shift pos=1) without building a DataFrame."""
+        try:
+            self._ensure_initialized()
+            tf_val = self._resolve_timeframe(timeframe)
+            for attempt in range(2):
+                if not self._ensure_symbol_selected():
+                    if attempt == 0:
+                        self._reconnect()
+                        continue
+                    return None
+                rates = self._mt5.copy_rates_from_pos(self.symbol, tf_val, 1, 1)
+                if rates is not None and len(rates) > 0:
+                    row = rates[0]
+                    if isinstance(row, dict):
+                        return int(row.get("t", row.get("time", 0)))
+                    if hasattr(row, "dtype") and getattr(row.dtype, "names", None):
+                        names = row.dtype.names
+                        return int(row["time"]) if "time" in names else int(row["t"])
+                    t_attr = getattr(row, "t", getattr(row, "time", None))
+                    if t_attr is not None:
+                        return int(t_attr)
+                    return int(row[0])
+                if attempt == 0:
+                    self._reconnect()
+                    continue
+                return None
+            return None
+        except Exception as exc:
+            logger.debug("Fast closed-bar peek failed (%s): %s", timeframe, exc)
+            return None
 
     def _resolve_timeframe(self, timeframe: TimeframeStr) -> int:
         """Resolve timeframe string ('M5', 'M15', 'H1') to MT5 timeframe integer constant."""
@@ -105,7 +149,7 @@ class Mt5Feed:
 
         rates = None
         for attempt in range(2):
-            if not self._mt5.symbol_select(self.symbol, True):
+            if not self._ensure_symbol_selected():
                 err = getattr(self._mt5, "last_error", lambda: "unknown")()
                 if attempt == 0:
                     try:
@@ -159,7 +203,7 @@ class Mt5Feed:
             self._ensure_initialized()
             tick = None
             for attempt in range(2):
-                if not self._mt5.symbol_select(self.symbol, True):
+                if not self._ensure_symbol_selected():
                     if attempt == 0:
                         self._reconnect()
                         continue

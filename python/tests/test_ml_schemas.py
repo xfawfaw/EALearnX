@@ -75,7 +75,8 @@ def test_ml_models_and_settings_defaults(tmp_path):
     assert s.ml_min_oos_trades == 12
     assert s.ml_m15_bars == 12000
     assert s.ml_m5_bars == 30000
-    assert s.ml_poll_interval_seconds == 15
+    assert s.ml_poll_interval_seconds == 1
+    assert s.ml_state_watch_interval_seconds == 2
     assert s.ml_retrain_hour_utc == 22
     assert s.ml_min_sl_usd == 8.5
     assert s.ml_max_sl_usd == 15.0

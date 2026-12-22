@@ -122,6 +122,9 @@ class TelegramController:
             strategy_mode=settings.default_strategy_mode,
             weekly_auto_pause_at_2x=settings.weekly_auto_pause_at_2x,
         )
+        self._last_state_mtime_ns: int = 0
+        self._last_state_size: int = -1
+        self._last_ea_updated_at_unix: int = 0
         self._load_runtime_state()
 
     def _load_runtime_state(self) -> None:
@@ -1524,7 +1527,6 @@ class TelegramController:
                 )
                 return
             if action == "analyze":
-                await self._safe_answer(query, "Analyzing XAUUSD...")
                 progress_msg = None
                 try:
                     progress_msg = await query.message.reply_text(
@@ -1799,10 +1801,39 @@ class TelegramController:
                 logger.warning("Nightly retrain error for %s: %s", strat, exc)
 
     async def watch_ea_state_job(self, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Detect trade opens, Break-Even activations, and closes from ea_state.json."""
+        """Detect trade opens, Break-Even activations, and closes from ea_state.json (mtime-gated)."""
+        try:
+            st_stat = self.bridge.state_path.stat()
+            sig_key = (int(st_stat.st_mtime_ns), int(st_stat.st_size))
+        except OSError:
+            sig_key = None
+
+        now_unix = int(time.time())
+        if (
+            sig_key is not None
+            and self.runtime.state_initialized
+            and sig_key == (self._last_state_mtime_ns, self._last_state_size)
+        ):
+            if self._last_ea_updated_at_unix > 0:
+                hb_age = now_unix - self._last_ea_updated_at_unix
+                if hb_age > 120 and not self.runtime.mt5_stale_alerted:
+                    self.runtime.mt5_stale_alerted = True
+                    if self.runtime.trade_alerts_enabled and self.settings.telegram_allowed_user_ids:
+                        try:
+                            await self._broadcast(
+                                context,
+                                f"⚠️ <b>MT5 EA Heartbeat Stale</b> (<code>{hb_age}s</code> since last update) — check MT5 terminal / Algo Trading.",
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("Heartbeat alert skipped: %s", exc)
+            return
+
         state = self.bridge.read_ea_state()
         if state is None:
             return
+        if sig_key is not None:
+            self._last_state_mtime_ns, self._last_state_size = sig_key
+        self._last_ea_updated_at_unix = int(state.updated_at_unix)
 
         self._resolve_account_currency(state)
         pos_map = {p.ticket: p for p in state.positions}
@@ -2149,12 +2180,12 @@ class TelegramController:
             app.job_queue.run_repeating(
                 self.scheduled_ml_cycle_job,
                 interval=self.settings.ml_poll_interval_seconds,
-                first=5,
+                first=2,
             )
             app.job_queue.run_repeating(
                 self.watch_ea_state_job,
-                interval=10,
-                first=5,
+                interval=self.settings.ml_state_watch_interval_seconds,
+                first=2,
             )
             app.job_queue.run_daily(
                 self.scheduled_ml_retrain_job,
