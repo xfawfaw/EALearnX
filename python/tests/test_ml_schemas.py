@@ -23,19 +23,19 @@ def test_ea_signal_payload_has_max_hold_default_and_override():
         tp1_price=3856.0,
         trail_atr_usd=6.0,
         max_hold_until_unix=1700028800,
-        strategy_mode="M15_PRECISION",
+        strategy_mode="INTRADAY_MODE",
         regime="TRENDING",
     )
     assert ml_sig.max_hold_until_unix == 1700028800
     assert ml_sig.tp1_price == 3856.0
     assert ml_sig.trail_atr_usd == 6.0
-    assert ml_sig.strategy_mode == "M15_PRECISION"
+    assert ml_sig.strategy_mode == "INTRADAY_MODE"
     assert ml_sig.regime == "TRENDING"
 
 
 def test_ml_models_and_settings_defaults(tmp_path):
     summary = MlMetricsSummary(
-        mode="M5_INTRADAY",
+        mode="INTRADAY_MODE",
         trained_at_unix=1700000000,
         oos_trades=45,
         oos_win_rate=0.58,
@@ -45,7 +45,7 @@ def test_ml_models_and_settings_defaults(tmp_path):
         verified_for_live=True,
     )
     pred = MlPrediction(
-        mode="M5_INTRADAY",
+        mode="INTRADAY_MODE",
         bar_time_unix=1700000000,
         timeframe="M5",
         regime="TRENDING",
@@ -66,8 +66,8 @@ def test_ml_models_and_settings_defaults(tmp_path):
     assert summary.verified_for_live is True
     assert summary.fail_reason == ""
     assert pred.order_intent == "MARKET_BUY"
-    assert s.default_strategy_mode == "M5_INTRADAY"
-    assert s.nightly_retrain_modes_list() == ["M5_INTRADAY"]
+    assert s.default_strategy_mode == "INTRADAY_MODE"
+    assert s.nightly_retrain_modes_list() == ["INTRADAY_MODE"]
     assert s.mt5_symbol == "XAUUSDm"
     assert s.require_killzone is True
     assert s.ml_spread_cost_usd == 0.30
@@ -101,6 +101,16 @@ def test_ml_models_and_settings_defaults(tmp_path):
     assert s.ml_sleeve2_enabled is True
     assert s.ml_sleeve2_min_prob == 0.40
     assert s.ml_sleeve2_min_gap == 0.03
+    assert s.ml_h4_ranging_veto is True
+    assert s.ml_block_ny_counter_trend is True
+    assert s.ml_sleeve2_allow_layer is True
+
+
+def test_legacy_strategy_mode_normalizes_to_intraday_mode(tmp_path) -> None:
+    for legacy in ("M5_INTRADAY", "m5_intraday", "M15_PRECISION", "m15_precision", "INTRADAY_MODE"):
+        s = Settings(_env_file=None, ml_models_dir=tmp_path / "models", default_strategy_mode=legacy)
+        assert s.default_strategy_mode == "INTRADAY_MODE"
+        assert s.nightly_retrain_modes_list() == ["INTRADAY_MODE"]
 
 
 def test_dynamic_equity_lot_scaling(tmp_path) -> None:

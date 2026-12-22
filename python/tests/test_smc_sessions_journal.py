@@ -246,7 +246,7 @@ def test_journal_attributes_signal_slippage_and_side_stats(tmp_path: Path) -> No
 
     journal = TradeJournal(tmp_path / "journal.db")
     pred = MlPrediction(
-        mode="M5_INTRADAY",
+        mode="INTRADAY_MODE",
         bar_time_unix=1796700000,
         timeframe="M5",
         regime="VOLATILE",
@@ -263,7 +263,7 @@ def test_journal_attributes_signal_slippage_and_side_stats(tmp_path: Path) -> No
         verified_for_live=True,
     )
     sig = EaSignalPayload(
-        signal_id="ml_m5_intraday_1796700000_ab12cd",
+        signal_id="ml_intraday_mode_1796700000_ab12cd",
         generated_at_unix=1796700001,
         expires_at_unix=1796700301,
         bias="BULLISH",
@@ -390,7 +390,7 @@ def test_macro_context_ote_second_bottom_and_journal_shadow(tmp_path: Path) -> N
 
     journal = TradeJournal(db_file)
     pred = MlPrediction(
-        mode="M5_INTRADAY",
+        mode="INTRADAY_MODE",
         bar_time_unix=1796700000,
         timeframe="M5",
         regime="TRENDING",

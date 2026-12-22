@@ -1,7 +1,7 @@
 """Triple-Barrier Labeling, Calibrated XGBoost, Walk-Forward Validator & Rollback.
 
 Implements:
-- Mode specifications for M15_PRECISION and M5_INTRADAY.
+- Mode specification for INTRADAY_MODE.
 - Path-dependent Triple-Barrier labeling with conservative SL-first tie-breaking and spread cost.
 - Calibrated XGBoost classifiers with isotonic/sigmoid probability calibration.
 - Purged chronological walk-forward validation with embargo.
@@ -60,20 +60,7 @@ class ModeSpec:
 
 
 MODE_SPECS: dict[StrategyMode, ModeSpec] = {
-    "M15_PRECISION": ModeSpec(
-        sl_atr=1.5,
-        tp_atr=2.4,
-        horizon_bars=16,
-        bar_seconds=900,
-        timeframe="M15",
-        tp1_atr=1.5,
-        layer_tp1_atr=1.25,
-        tp2_atr=5.0,
-        trail_atr=1.5,
-        be_buffer_usd=0.30,
-        runner_horizon_bars=32,
-    ),
-    "M5_INTRADAY": ModeSpec(
+    "INTRADAY_MODE": ModeSpec(
         sl_atr=1.5,
         tp_atr=2.25,
         horizon_bars=24,
@@ -632,6 +619,7 @@ def _simulate_finalized_oos_components(
     *,
     m15_df: pd.DataFrame,
     h1_df: pd.DataFrame | None = None,
+    h4_df: pd.DataFrame | None = None,
     spread_cost_usd: float = 0.30,
     require_killzone: bool = False,
     min_sl_usd: float = 0.0,
@@ -655,6 +643,9 @@ def _simulate_finalized_oos_components(
     sleeve2_enabled: bool = False,
     sleeve2_min_prob: float = 0.40,
     sleeve2_min_gap: float = 0.03,
+    h4_ranging_veto: bool = False,
+    block_ny_counter_trend: bool = False,
+    sleeve2_allow_layer: bool = False,
 ) -> tuple[int, int, float, float, float]:
     """Simulate finalized strategy and return (trades, win_count, gross_profit, gross_loss, net_pnl)."""
     start_idx = slice_obj.start or 0
@@ -670,7 +661,7 @@ def _simulate_finalized_oos_components(
     opens = features_df["o"].to_numpy(dtype=float) if "o" in features_df.columns else closes
     atrs = np.maximum(features_df["atr_14"].to_numpy(dtype=float), 0.5)
     ts_arr = features_df["t"].to_numpy(dtype=np.int64)
-    use_s2 = bool(sleeve2_enabled and mode == "M5_INTRADAY")
+    use_s2 = bool(sleeve2_enabled)
     if use_s2:
         st_dir, st_line = compute_supertrend(highs, lows, closes)
         qqe_dir = compute_qqe_mod(closes)
@@ -680,11 +671,11 @@ def _simulate_finalized_oos_components(
         qqe_dir = np.empty(0, dtype=int)
     htf_diff = (
         features_df["htf_ema_21_50_diff"].to_numpy(dtype=float)
-        if (use_htf_veto and mode == "M5_INTRADAY" and "htf_ema_21_50_diff" in features_df.columns)
+        if (use_htf_veto and "htf_ema_21_50_diff" in features_df.columns)
         else None
     )
 
-    m15_src = features_df if mode == "M15_PRECISION" else m15_df
+    m15_src = m15_df
     m15_times = m15_src["t"].to_numpy(dtype=np.int64)
     m15_atrs = (
         np.maximum(m15_src["atr_14"].to_numpy(dtype=float), 0.5)
@@ -692,6 +683,10 @@ def _simulate_finalized_oos_components(
         else None
     )
     h1_times = h1_df["t"].to_numpy(dtype=np.int64) if (h1_df is not None and not h1_df.empty) else None
+    use_h4_veto = bool(h4_ranging_veto and h4_df is not None and not h4_df.empty)
+    h4_times = h4_df["t"].to_numpy(dtype=np.int64) if use_h4_veto else None  # type: ignore[union-attr]
+    h4_bars_all = df_to_ohlcv_bars(h4_df) if use_h4_veto else []  # type: ignore[arg-type]
+    h4_trend_cache: dict[int, str] = {}
 
     kz_base = max(float(base_threshold), float(killzone_threshold_floor))
     pre_be_timeout_bars = (
@@ -750,6 +745,17 @@ def _simulate_finalized_oos_components(
             continue
         if require_killzone and not sess.in_killzone:
             continue
+        if use_h4_veto and h4_times is not None:
+            h4_end = int(np.searchsorted(h4_times, ts - 14100, side="right"))
+            if h4_end >= 10:
+                h4_tr = h4_trend_cache.get(h4_end)
+                if h4_tr is None:
+                    h4_tr = analyze_timeframe_structure(
+                        h4_bars_all[max(0, h4_end - 60) : h4_end], "H4"
+                    ).trend
+                    h4_trend_cache[h4_end] = h4_tr
+                if h4_tr == "RANGING":
+                    continue
 
         eff_th = (
             kz_base
@@ -768,8 +774,9 @@ def _simulate_finalized_oos_components(
                 long_ok = False
             if short_ok and hd > 0.0:
                 short_ok = False
+        can_s2_here = bool(use_s2 and ((not open_positions) or (sleeve2_allow_layer and sess.in_killzone)))
         if not long_ok and not short_ok:
-            if not use_s2 or open_positions:
+            if not can_s2_here:
                 continue
 
         take_long = False
@@ -791,10 +798,7 @@ def _simulate_finalized_oos_components(
 
             wp, op = (pl, ps) if take_long else (ps, pl)
             if smc_gate_enabled:
-                if mode == "M15_PRECISION":
-                    m15_end = idx + 1
-                else:
-                    m15_end = int(np.searchsorted(m15_times, ts - 600, side="right"))
+                m15_end = int(np.searchsorted(m15_times, ts - 600, side="right"))
                 if m15_end < 20:
                     continue
                 m15_win = m15_src.iloc[max(0, m15_end - 80) : m15_end]
@@ -813,8 +817,13 @@ def _simulate_finalized_oos_components(
                     atr_m15=atr_m15,
                     check_headwind=not bool(open_positions),
                 )
-                if not gate.allowed or (open_positions and gate.path != "inst_trend"):
-                    if not use_s2 or open_positions:
+                blocked_ny_ct = bool(
+                    block_ny_counter_trend
+                    and gate.path == "inst_counter"
+                    and 12 <= bar_dt.hour < 19
+                )
+                if not gate.allowed or blocked_ny_ct or (open_positions and gate.path != "inst_trend"):
+                    if not can_s2_here:
                         continue
                     long_ok = False
                     short_ok = False
@@ -824,7 +833,7 @@ def _simulate_finalized_oos_components(
                 pass
 
         if not long_ok and not short_ok:
-            if not use_s2 or open_positions:
+            if not can_s2_here:
                 continue
             m15_end = int(np.searchsorted(m15_times, ts - 600, side="right"))
             if m15_end < 20:
@@ -856,7 +865,10 @@ def _simulate_finalized_oos_components(
             if not s2.allowed or s2.side is None:
                 continue
             side_str = s2.side
-            if loss_cooldown_bars > 0 and (idx - last_loss_exit_idx[side_str]) < loss_cooldown_bars:
+            if open_positions:
+                if open_positions[0]["side"] != side_str:
+                    continue
+            elif loss_cooldown_bars > 0 and (idx - last_loss_exit_idx[side_str]) < loss_cooldown_bars:
                 continue
             take_long = side_str == "LONG"
             wp = pl if take_long else ps
@@ -911,6 +923,7 @@ def simulate_finalized_oos_backtest(
     *,
     m15_df: pd.DataFrame,
     h1_df: pd.DataFrame | None = None,
+    h4_df: pd.DataFrame | None = None,
     spread_cost_usd: float = 0.30,
     require_killzone: bool = False,
     min_sl_usd: float = 0.0,
@@ -934,6 +947,9 @@ def simulate_finalized_oos_backtest(
     sleeve2_enabled: bool = False,
     sleeve2_min_prob: float = 0.40,
     sleeve2_min_gap: float = 0.03,
+    h4_ranging_veto: bool = False,
+    block_ny_counter_trend: bool = False,
+    sleeve2_allow_layer: bool = False,
 ) -> tuple[int, float, float, float]:
     """Simulate full finalized strategy (V3 SMC + KZ/Off-KZ threshold + Variant E + B2 Layering)."""
     trades, win_cnt, gp, gl, net_pnl = _simulate_finalized_oos_components(
@@ -945,6 +961,7 @@ def simulate_finalized_oos_backtest(
         base_threshold,
         m15_df=m15_df,
         h1_df=h1_df,
+        h4_df=h4_df,
         spread_cost_usd=spread_cost_usd,
         require_killzone=require_killzone,
         min_sl_usd=min_sl_usd,
@@ -968,6 +985,9 @@ def simulate_finalized_oos_backtest(
         sleeve2_enabled=sleeve2_enabled,
         sleeve2_min_prob=sleeve2_min_prob,
         sleeve2_min_gap=sleeve2_min_gap,
+        h4_ranging_veto=h4_ranging_veto,
+        block_ny_counter_trend=block_ny_counter_trend,
+        sleeve2_allow_layer=sleeve2_allow_layer,
     )
     if trades == 0:
         return 0, 0.0, 0.0, 0.0
@@ -1267,6 +1287,7 @@ def train_and_validate_mode(
     pre_be_timestop_minutes: int = 0,
     lot_total: float = 0.02,
     h1_df: pd.DataFrame | None = None,
+    h4_df: pd.DataFrame | None = None,
     smc_gate_enabled: bool = False,
     use_htf_veto: bool = False,
     killzone_threshold_floor: float = 0.0,
@@ -1285,6 +1306,9 @@ def train_and_validate_mode(
     sleeve2_enabled: bool = False,
     sleeve2_min_prob: float = 0.40,
     sleeve2_min_gap: float = 0.03,
+    h4_ranging_veto: bool = False,
+    block_ny_counter_trend: bool = False,
+    sleeve2_allow_layer: bool = False,
 ) -> TrainedBundle:
     """Train regime & direction models, run walk-forward OOS validation, and apply gating/rollback."""
     models_dir = Path(models_dir)
@@ -1292,7 +1316,7 @@ def train_and_validate_mode(
     spec = MODE_SPECS[mode]
 
     # 1. Compute causal features, Triple-Barrier training labels, and Variant E split-TP PnL
-    features_df = compute_features(df, htf_df=htf_df if mode == "M5_INTRADAY" else None)
+    features_df = compute_features(df, htf_df=htf_df)
     y_l, y_s, _, _ = compute_triple_barrier_outcomes(
         features_df,
         sl_atr=spec.sl_atr,
@@ -1395,7 +1419,7 @@ def train_and_validate_mode(
         )
         bar_ok &= kz_flags
 
-    if use_htf_veto and mode == "M5_INTRADAY" and "htf_ema_21_50_diff" in features_df.columns:
+    if use_htf_veto and "htf_ema_21_50_diff" in features_df.columns:
         htf_diff = features_df["htf_ema_21_50_diff"].to_numpy(dtype=float)
         eligible_mask = np.column_stack([(htf_diff >= 0.0) & bar_ok, (htf_diff <= 0.0) & bar_ok])
     elif not np.all(bar_ok):
@@ -1415,10 +1439,11 @@ def train_and_validate_mode(
         or off_killzone_threshold_boost > 0.0
     )
     if use_finalized and valid_len >= 18000:
-        m15_src = df if mode == "M15_PRECISION" else (htf_df if htf_df is not None else df)
+        m15_src = htf_df if htf_df is not None else df
         sim_kwargs_3f: dict[str, Any] = {
             "m15_df": m15_src,
             "h1_df": h1_df,
+            "h4_df": h4_df,
             "spread_cost_usd": spread_cost_usd,
             "require_killzone": require_killzone,
             "min_sl_usd": min_sl_usd,
@@ -1442,6 +1467,9 @@ def train_and_validate_mode(
             "sleeve2_enabled": sleeve2_enabled,
             "sleeve2_min_prob": sleeve2_min_prob,
             "sleeve2_min_gap": sleeve2_min_gap,
+            "h4_ranging_veto": h4_ranging_veto,
+            "block_ny_counter_trend": block_ny_counter_trend,
+            "sleeve2_allow_layer": sleeve2_allow_layer,
         }
         oos_trades, oos_wr, oos_pf, oos_net_pnl, best_th = _evaluate_3fold_finalized_oos(
             features_df,
@@ -1484,10 +1512,11 @@ def train_and_validate_mode(
             recency_decay=recency_decay,
         )
     elif use_finalized:
-        m15_src = df if mode == "M15_PRECISION" else (htf_df if htf_df is not None else df)
+        m15_src = htf_df if htf_df is not None else df
         sim_kwargs: dict[str, Any] = {
             "m15_df": m15_src,
             "h1_df": h1_df,
+            "h4_df": h4_df,
             "spread_cost_usd": spread_cost_usd,
             "require_killzone": require_killzone,
             "min_sl_usd": min_sl_usd,
@@ -1511,6 +1540,9 @@ def train_and_validate_mode(
             "sleeve2_enabled": sleeve2_enabled,
             "sleeve2_min_prob": sleeve2_min_prob,
             "sleeve2_min_gap": sleeve2_min_gap,
+            "h4_ranging_veto": h4_ranging_veto,
+            "block_ny_counter_trend": block_ny_counter_trend,
+            "sleeve2_allow_layer": sleeve2_allow_layer,
         }
         best_th = search_best_finalized_threshold(
             features_df,

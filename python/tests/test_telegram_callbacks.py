@@ -285,13 +285,13 @@ def test_hold_and_unhold_position_buttons_send_ticket_commands(tmp_path: Path) -
     assert '5056757525' in cmd_raw
 
 
-def _sample_ml_prediction(mode: str = "M15_PRECISION", verified: bool = True):
+def _sample_ml_prediction(mode: str = "INTRADAY_MODE", verified: bool = True):
     from python.src.schemas import MlPrediction
 
     return MlPrediction(
         mode=mode,  # type: ignore[arg-type]
         bar_time_unix=1760100000,
-        timeframe="M15" if mode == "M15_PRECISION" else "M5",
+        timeframe="M5",
         regime="TRENDING",
         regime_probs={"TRENDING": 0.81, "RANGING": 0.14, "VOLATILE": 0.05},
         prob_long=0.69,
@@ -317,7 +317,7 @@ def test_strategy_mode_switch_and_unverified_auto_block(tmp_path: Path) -> None:
         mt5_common_files_dir=tmp_path,
         runtime_state_path=tmp_path / "runtime_state.json",
         default_execution_mode="confirm",
-        default_strategy_mode="M15_PRECISION",
+        default_strategy_mode="INTRADAY_MODE",
     )
     bridge = Mt5Bridge(tmp_path)
     journal = TradeJournal(tmp_path / "journal.db")
@@ -333,7 +333,7 @@ def test_strategy_mode_switch_and_unverified_auto_block(tmp_path: Path) -> None:
         journal=journal,
         ml_runner=ml_runner,
     )
-    assert ctrl.runtime.strategy_mode == "M15_PRECISION"
+    assert ctrl.runtime.strategy_mode == "INTRADAY_MODE"
 
     def _run_cb(cb_data: str):
         reply_text = AsyncMock()
@@ -352,13 +352,16 @@ def test_strategy_mode_switch_and_unverified_auto_block(tmp_path: Path) -> None:
         asyncio.run(ctrl.handle_callback(upd, ctx))  # type: ignore[arg-type]
         return q, reply_text
 
-    # Switch strategy M15 -> M5 -> M15
+    # Selecting INTRADAY_MODE, legacy M5_INTRADAY, or removed M15_PRECISION always resolves to INTRADAY_MODE
+    _run_cb("strategy:INTRADAY_MODE")
+    assert ctrl.runtime.strategy_mode == "INTRADAY_MODE"
     _run_cb("strategy:M5_INTRADAY")
-    assert ctrl.runtime.strategy_mode == "M5_INTRADAY"
-    _run_cb("strategy:M15_PRECISION")
-    assert ctrl.runtime.strategy_mode == "M15_PRECISION"
+    assert ctrl.runtime.strategy_mode == "INTRADAY_MODE"
+    q_m15, _ = _run_cb("strategy:M15_PRECISION")
+    assert ctrl.runtime.strategy_mode == "INTRADAY_MODE"
+    assert "removed" in q_m15.answer.call_args.args[0].lower()
 
-    # Attempt menu:mode:auto when M15_PRECISION is unverified -> blocked!
+    # Attempt menu:mode:auto when INTRADAY_MODE is unverified -> blocked!
     q_auto, reply_auto = _run_cb("menu:mode:auto")
     assert ctrl.runtime.mode != "auto"
     reply_auto.assert_awaited()
@@ -395,7 +398,7 @@ def test_approve_confirm_signal_mints_fresh_signal_id_for_mt5(tmp_path: Path) ->
     import time as _time
 
     ctrl = _make_controller(tmp_path, default_mode="confirm")
-    orig_id = "ml_m15_precision_1760100000_abc123"
+    orig_id = "ml_intraday_mode_1760100000_abc123"
     pending_sig = EaSignalPayload(
         signal_id=orig_id,
         generated_at_unix=int(_time.time()),
@@ -407,7 +410,7 @@ def test_approve_confirm_signal_mints_fresh_signal_id_for_mt5(tmp_path: Path) ->
         tp_price=3895.0,
         confidence=0.69,
         max_hold_until_unix=int(_time.time()) + 14400,
-        strategy_mode="M15_PRECISION",
+        strategy_mode="INTRADAY_MODE",
         regime="TRENDING",
     )
     ctrl.runtime.pending_signals[orig_id] = pending_sig
@@ -476,7 +479,7 @@ def test_telegram_formats_realtime_exness_currency_idr_usd_and_logs_ml_signal(tm
     # Journal records ML signal and /stats formats realized PnL in live IDR currency
     pred = _sample_ml_prediction()
     sig = EaSignalPayload(
-        signal_id="ml_m15_precision_1795658400_test01",
+        signal_id="ml_intraday_mode_1795658400_test01",
         generated_at_unix=1795659403,
         expires_at_unix=1795660303,
         bias="BULLISH",
@@ -486,7 +489,7 @@ def test_telegram_formats_realtime_exness_currency_idr_usd_and_logs_ml_signal(tm
         sl_price=3575.0,
         tp_price=3596.0,
         confidence=0.69,
-        strategy_mode="M15_PRECISION",
+        strategy_mode="INTRADAY_MODE",
         regime="TRENDING",
         reason="Test ML signal",
     )
@@ -576,7 +579,7 @@ def test_runtime_state_persistence_unlock_halt_and_watchdog_alerts(tmp_path: Pat
         runtime_state_path=rt_path,
         telegram_bot_token="dummy",
         telegram_allowed_user_ids="1001",
-        default_strategy_mode="M5_INTRADAY",
+        default_strategy_mode="INTRADAY_MODE",
         require_killzone=True,
     )
     bridge = Mt5Bridge(settings.bridge_dir)
@@ -589,7 +592,7 @@ def test_runtime_state_persistence_unlock_halt_and_watchdog_alerts(tmp_path: Pat
         analyst=SimpleNamespace(),  # type: ignore[arg-type]
         journal=journal,
     )
-    ctrl1.runtime.strategy_mode = "M15_PRECISION"
+    ctrl1.runtime.strategy_mode = "INTRADAY_MODE"
     ctrl1.settings.require_killzone = False
     ctrl1.runtime.trade_alerts_enabled = False
     ctrl1._save_runtime_state()
@@ -602,7 +605,7 @@ def test_runtime_state_persistence_unlock_halt_and_watchdog_alerts(tmp_path: Pat
         runtime_state_path=rt_path,
         telegram_bot_token="dummy",
         telegram_allowed_user_ids="1001",
-        default_strategy_mode="M5_INTRADAY",
+        default_strategy_mode="INTRADAY_MODE",
         require_killzone=True,
     )
     ctrl2 = TelegramController(
@@ -611,7 +614,7 @@ def test_runtime_state_persistence_unlock_halt_and_watchdog_alerts(tmp_path: Pat
         analyst=SimpleNamespace(),  # type: ignore[arg-type]
         journal=journal,
     )
-    assert ctrl2.runtime.strategy_mode == "M15_PRECISION"
+    assert ctrl2.runtime.strategy_mode == "INTRADAY_MODE"
     assert ctrl2.settings.require_killzone is False
     assert ctrl2.runtime.trade_alerts_enabled is False
 
@@ -1157,7 +1160,7 @@ def test_macro_line_in_analysis_caption_and_smc_card(tmp_path: Path) -> None:
         htf_aligned_bias="BULLISH",
     )
     report_with_macro = report.model_copy(update={"smc_snapshot": smc_with_macro})
-    caption = ctrl._format_analysis_caption(report_with_macro, "■ M5_INTRADAY + V3 SMC · BRIEF")
+    caption = ctrl._format_analysis_caption(report_with_macro, "■ INTRADAY_MODE + V3 SMC · BRIEF")
     assert len(caption) <= 1024
     assert "<b>MACRO</b>" in caption
     assert "BUY_OTE" in caption

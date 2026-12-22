@@ -59,9 +59,9 @@ class Settings(BaseSettings):
     allow_counter_h4: bool = False
 
     # ML & HMM / XGBoost Engine
-    default_strategy_mode: StrategyMode = "M5_INTRADAY"
+    default_strategy_mode: StrategyMode = "INTRADAY_MODE"
     ml_models_dir: Path = Field(default=PROJECT_ROOT / "data" / "models")
-    ml_nightly_retrain_modes: str = "M5_INTRADAY"
+    ml_nightly_retrain_modes: str = "INTRADAY_MODE"
     ml_spread_cost_usd: float = Field(default=0.30, ge=0.0)
     ml_min_profit_factor: float = Field(default=1.05, ge=1.0)
     ml_min_oos_trades: int = Field(default=12, ge=1)
@@ -94,6 +94,9 @@ class Settings(BaseSettings):
     ml_sleeve2_enabled: bool = Field(default=True)
     ml_sleeve2_min_prob: float = Field(default=0.40, ge=0.0, le=0.95)
     ml_sleeve2_min_gap: float = Field(default=0.03, ge=0.0, le=0.50)
+    ml_h4_ranging_veto: bool = Field(default=True)
+    ml_block_ny_counter_trend: bool = Field(default=True)
+    ml_sleeve2_allow_layer: bool = Field(default=True)
 
     # Exness HMR Guard & Post-News Continuation Module
     hmr_pre_news_minutes: int = Field(default=15, ge=0, le=120)
@@ -167,6 +170,16 @@ class Settings(BaseSettings):
             return None
         return Path(str(value).strip())
 
+    @field_validator("default_strategy_mode", mode="before")
+    @classmethod
+    def _normalize_strategy_mode(cls, value: object) -> str:
+        if value is None:
+            return "INTRADAY_MODE"
+        s = str(value).strip().upper()
+        if s in {"M5_INTRADAY", "M15_PRECISION", "INTRADAY_MODE", ""}:
+            return "INTRADAY_MODE"
+        return s
+
     @field_validator("ml_models_dir", mode="before")
     @classmethod
     def _parse_models_dir(cls, value: object) -> Path:
@@ -175,13 +188,7 @@ class Settings(BaseSettings):
         return Path(str(value).strip())
 
     def nightly_retrain_modes_list(self) -> list[StrategyMode]:
-        valid = {"M15_PRECISION", "M5_INTRADAY"}
-        modes = [
-            m.strip().upper()
-            for m in self.ml_nightly_retrain_modes.split(",")
-            if m.strip().upper() in valid
-        ]
-        return modes or ["M5_INTRADAY"]  # type: ignore[return-value]
+        return ["INTRADAY_MODE"]
 
     def compute_equity_lot_multiplier(self, equity: float | None) -> float:
         """Return bounded equity-proportional lot multiplier (0.50x..1.50x around base equity)."""

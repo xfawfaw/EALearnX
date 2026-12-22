@@ -63,9 +63,9 @@ def test_runner_deduplicates_same_closed_bar_and_blocks_unverified_auto(tmp_path
     m5_df = _bars(1200, 300)
 
     train_and_validate_mode(
-        "M15_PRECISION",
+        "INTRADAY_MODE",
+        m5_df,
         m15_df,
-        None,
         settings.ml_models_dir,
         min_pf=99.0,
         min_trades=20,
@@ -76,7 +76,7 @@ def test_runner_deduplicates_same_closed_bar_and_blocks_unverified_auto(tmp_path
 
     pred, sig, is_new = asyncio.run(
         runner.step_live_cycle(
-            "M15_PRECISION",
+            "INTRADAY_MODE",
             "auto",
             now_utc=datetime(2026, 11, 16, 13, 0, tzinfo=timezone.utc),
         )
@@ -90,7 +90,7 @@ def test_runner_deduplicates_same_closed_bar_and_blocks_unverified_auto(tmp_path
     # Second call on exact same closed bar must not re-emit
     pred2, sig2, is_new2 = asyncio.run(
         runner.step_live_cycle(
-            "M15_PRECISION",
+            "INTRADAY_MODE",
             "auto",
             now_utc=datetime(2026, 11, 16, 13, 1, tzinfo=timezone.utc),
         )
@@ -111,9 +111,9 @@ def test_runner_verified_auto_emits_signal_with_max_hold_and_respects_hmr_blacko
     m5_df = _bars(1400, 300)
 
     bundle = train_and_validate_mode(
-        "M15_PRECISION",
+        "INTRADAY_MODE",
+        m5_df,
         m15_df,
-        None,
         settings.ml_models_dir,
         min_pf=0.20,
         min_trades=1,
@@ -137,9 +137,9 @@ def test_runner_verified_auto_emits_signal_with_max_hold_and_respects_hmr_blacko
         _FakeDataFeeds([blackout_event]),
         bridge,
     )
-    assert runner_blk.is_mode_verified("M15_PRECISION") is True
+    assert runner_blk.is_mode_verified("INTRADAY_MODE") is True
     _, sig_blk, is_new = asyncio.run(
-        runner_blk.step_live_cycle("M15_PRECISION", "auto", now_utc=now_kill)
+        runner_blk.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill)
     )
     assert is_new is True
     assert sig_blk is not None
@@ -149,7 +149,7 @@ def test_runner_verified_auto_emits_signal_with_max_hold_and_respects_hmr_blacko
     # 2) In confirm mode, signal payload is written to bridge with trade_allowed=False
     runner_cfg = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), bridge)
     pred, sig_cfg, is_new_cfg = asyncio.run(
-        runner_cfg.step_live_cycle("M15_PRECISION", "confirm", now_utc=now_kill)
+        runner_cfg.step_live_cycle("INTRADAY_MODE", "confirm", now_utc=now_kill)
     )
     assert is_new_cfg is True
     assert pred is not None
@@ -176,7 +176,7 @@ def test_runner_verified_auto_emits_signal_with_max_hold_and_respects_hmr_blacko
     assert sig_conf.tp_price == 3864.38
     assert sig_conf.trail_atr_usd == 4.24
     assert sig_conf.max_hold_until_unix == int(now_kill.timestamp()) + 32 * 900
-    assert sig_conf.strategy_mode == "M15_PRECISION"
+    assert sig_conf.strategy_mode == "INTRADAY_MODE"
 
 
 def test_runner_retrain_mode_updates_cache_and_runs_m5(tmp_path):
@@ -197,12 +197,12 @@ def test_runner_retrain_mode_updates_cache_and_runs_m5(tmp_path):
     bridge = Mt5Bridge(settings.bridge_dir)
     runner = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), bridge)
 
-    assert runner.get_bundle("M5_INTRADAY") is None
-    bundle = asyncio.run(runner.retrain_mode("M5_INTRADAY", min_pf=0.1, min_trades=1))
-    assert bundle.mode == "M5_INTRADAY"
-    assert runner.is_mode_verified("M5_INTRADAY") is True
+    assert runner.get_bundle("INTRADAY_MODE") is None
+    bundle = asyncio.run(runner.retrain_mode("INTRADAY_MODE", min_pf=0.1, min_trades=1))
+    assert bundle.mode == "INTRADAY_MODE"
+    assert runner.is_mode_verified("INTRADAY_MODE") is True
 
-    pred, _ = runner.predict_mode("M5_INTRADAY")
+    pred, _ = runner.predict_mode("INTRADAY_MODE")
     assert pred.timeframe == "M5"
     assert pred.regime in {"TRENDING", "RANGING", "VOLATILE"}
 
@@ -221,7 +221,7 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     )
     m15_df = _bars(700, 900)
     m5_df = _bars(1200, 300)
-    train_and_validate_mode("M15_PRECISION", m15_df, None, settings.ml_models_dir, min_pf=0.1, min_trades=1)
+    train_and_validate_mode("INTRADAY_MODE", m5_df, m15_df, settings.ml_models_dir, min_pf=0.1, min_trades=1)
 
     class _WideOrNormalFeed(_FakeFeed):
         def __init__(self, m15, m5, spread=0.24):
@@ -234,9 +234,9 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     bridge = Mt5Bridge(settings.bridge_dir)
     now_kill = datetime(2026, 11, 16, 13, 30, tzinfo=timezone.utc)
     fake_pred = MlPrediction(
-        mode="M15_PRECISION",
-        bar_time_unix=int(m15_df["t"].iloc[-1]),
-        timeframe="M15",
+        mode="INTRADAY_MODE",
+        bar_time_unix=int(m5_df["t"].iloc[-1]),
+        timeframe="M5",
         regime="TRENDING",
         prob_long=0.72,
         prob_short=0.18,
@@ -279,7 +279,7 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
 
     r1 = MlSignalRunner(settings, _WideOrNormalFeed(m15_df, m5_df, 0.24), _FakeDataFeeds(), bridge)
     r1.predict_mode = MagicMock(return_value=(fake_pred, m15_df))
-    _, sig_unheld, _ = asyncio.run(r1.step_live_cycle("M15_PRECISION", "auto", now_utc=now_kill))
+    _, sig_unheld, _ = asyncio.run(r1.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_unheld is not None
     assert sig_unheld.trade_allowed is False
     assert "unheld position" in sig_unheld.reason.lower()
@@ -297,10 +297,10 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     bridge._atomic_write_json(bridge.state_path, json.loads(state_be.model_dump_json()))
     r2_be = MlSignalRunner(settings, _WideOrNormalFeed(m15_df, m5_df, 0.24), _FakeDataFeeds(), bridge)
     r2_be.predict_mode = MagicMock(return_value=(fake_pred, m15_df))
-    _, sig_be, _ = asyncio.run(r2_be.step_live_cycle("M15_PRECISION", "auto", now_utc=now_kill))
+    _, sig_be, _ = asyncio.run(r2_be.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_be is not None
     assert sig_be.trade_allowed is True
-    assert sig_be.tp1_price == 3854.61  # 3850.24 + (1.25 / 1.5) * 5.24
+    assert sig_be.tp1_price == 3857.52  # 3850.24 + (1.25 / 0.90) * 5.24
 
     # 2a. Opposite direction signal while BE-locked BUY is open must be blocked (no counter-hedge)
     sell_pred = fake_pred.model_copy(
@@ -314,7 +314,7 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     )
     r2_opp = MlSignalRunner(settings, _WideOrNormalFeed(m15_df, m5_df, 0.24), _FakeDataFeeds(), bridge)
     r2_opp.predict_mode = MagicMock(return_value=(sell_pred, m15_df))
-    _, sig_opp, _ = asyncio.run(r2_opp.step_live_cycle("M15_PRECISION", "auto", now_utc=now_kill))
+    _, sig_opp, _ = asyncio.run(r2_opp.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_opp is not None
     assert sig_opp.trade_allowed is False
     assert "mismatch" in sig_opp.reason.lower()
@@ -325,7 +325,7 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     bridge._atomic_write_json(bridge.state_path, json.loads(state_four.model_dump_json()))
     r2_four = MlSignalRunner(settings, _WideOrNormalFeed(m15_df, m5_df, 0.24), _FakeDataFeeds(), bridge)
     r2_four.predict_mode = MagicMock(return_value=(fake_pred, m15_df))
-    _, sig_four, _ = asyncio.run(r2_four.step_live_cycle("M15_PRECISION", "auto", now_utc=now_kill))
+    _, sig_four, _ = asyncio.run(r2_four.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_four is not None
     assert sig_four.trade_allowed is False
     assert "max 4 unheld" in sig_four.reason.lower()
@@ -335,7 +335,7 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     now_off_kz = datetime(2026, 11, 16, 4, 0, tzinfo=timezone.utc)
     r2_off = MlSignalRunner(settings, _WideOrNormalFeed(m15_df, m5_df, 0.24), _FakeDataFeeds(), bridge)
     r2_off.predict_mode = MagicMock(return_value=(fake_pred, m15_df))
-    _, sig_off, _ = asyncio.run(r2_off.step_live_cycle("M15_PRECISION", "auto", now_utc=now_off_kz))
+    _, sig_off, _ = asyncio.run(r2_off.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_off_kz))
     assert sig_off is not None
     assert sig_off.trade_allowed is False
     assert "outside kill zone" in sig_off.reason.lower()
@@ -344,7 +344,7 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     ct_pred = fake_pred.model_copy(update={"smc_path": "inst_counter", "reason": "SMC OK [Counter-CT]"})
     r2_ct = MlSignalRunner(settings, _WideOrNormalFeed(m15_df, m5_df, 0.24), _FakeDataFeeds(), bridge)
     r2_ct.predict_mode = MagicMock(return_value=(ct_pred, m15_df))
-    _, sig_ct, _ = asyncio.run(r2_ct.step_live_cycle("M15_PRECISION", "auto", now_utc=now_kill))
+    _, sig_ct, _ = asyncio.run(r2_ct.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_ct is not None
     assert sig_ct.trade_allowed is False
     assert "requires [trend]" in sig_ct.reason.lower()
@@ -356,7 +356,7 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     bridge._atomic_write_json(bridge.state_path, json.loads(state_held.model_dump_json()))
     r2 = MlSignalRunner(settings, _WideOrNormalFeed(m15_df, m5_df, 0.24), _FakeDataFeeds(), bridge)
     r2.predict_mode = MagicMock(return_value=(fake_pred, m15_df))
-    _, sig_held, _ = asyncio.run(r2.step_live_cycle("M15_PRECISION", "auto", now_utc=now_kill))
+    _, sig_held, _ = asyncio.run(r2.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_held is not None
     assert sig_held.trade_allowed is True
     assert sig_held.tp1_price == 3855.48
@@ -365,7 +365,7 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     # 3. Spread > $0.60 blocks execution even with no active unheld positions
     r3 = MlSignalRunner(settings, _WideOrNormalFeed(m15_df, m5_df, 0.75), _FakeDataFeeds(), bridge)
     r3.predict_mode = MagicMock(return_value=(fake_pred, m15_df))
-    _, sig_wide, _ = asyncio.run(r3.step_live_cycle("M15_PRECISION", "auto", now_utc=now_kill))
+    _, sig_wide, _ = asyncio.run(r3.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_wide is not None
     assert sig_wide.trade_allowed is False
     assert "spread" in sig_wide.reason.lower()
@@ -383,7 +383,7 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     )
     r4 = MlSignalRunner(settings, _WideOrNormalFeed(m15_df, m5_df, 0.20), _FakeDataFeeds(), bridge)
     r4.predict_mode = MagicMock(return_value=(wide_sl_pred, m15_df))
-    _, sig_vol_cap, _ = asyncio.run(r4.step_live_cycle("M15_PRECISION", "auto", now_utc=now_kill))
+    _, sig_vol_cap, _ = asyncio.run(r4.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_vol_cap is not None
     assert sig_vol_cap.trade_allowed is False
     assert "volatility cap" in sig_vol_cap.reason.lower()
@@ -393,7 +393,7 @@ def test_runner_blocks_when_unheld_position_open_or_spread_wide(tmp_path):
     bridge._atomic_write_json(bridge.state_path, json.loads(state_halted.model_dump_json()))
     r5 = MlSignalRunner(settings, _WideOrNormalFeed(m15_df, m5_df, 0.20), _FakeDataFeeds(), bridge)
     r5.predict_mode = MagicMock(return_value=(fake_pred, m15_df))
-    _, sig_halt, _ = asyncio.run(r5.step_live_cycle("M15_PRECISION", "auto", now_utc=now_kill))
+    _, sig_halt, _ = asyncio.run(r5.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_halt is not None
     assert sig_halt.trade_allowed is False
     assert "daily loss halt" in sig_halt.reason.lower()
@@ -538,6 +538,7 @@ def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None
         require_killzone=False,
         ml_smc_gate_enabled=True,
         ml_off_killzone_threshold_boost=0.02,
+        ml_h4_ranging_veto=False,
     )
     m15_df = _bars(350, 900)
     m5_df = _bars(500, 300)
@@ -558,15 +559,15 @@ def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None
 
     def _make_runner(p_short: float) -> MlSignalRunner:
         runner = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
-        runner._bundles["M15_PRECISION"] = TrainedBundle(
-            mode="M15_PRECISION",
+        runner._bundles["INTRADAY_MODE"] = TrainedBundle(
+            mode="INTRADAY_MODE",
             feature_cols=[],
             regime_model=_FakeRegime(),  # type: ignore[arg-type]
             xgb_long=_ConstProbModel(0.20),
             xgb_short=_ConstProbModel(p_short),
             threshold=0.40,
             metrics=MlMetricsSummary(
-                mode="M15_PRECISION",
+                mode="INTRADAY_MODE",
                 trained_at_unix=1795816809,
                 oos_trades=40,
                 oos_win_rate=0.65,
@@ -597,11 +598,11 @@ def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None
     # P(S)=0.42 passes Kill Zone (th=0.41), blocked in Asian Off-Killzone (th=0.43)
     r_mid_prob = _make_runner(0.42)
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
-        pred_kz, _ = r_mid_prob.predict_mode("M15_PRECISION", now_utc=kz_time)
+        pred_kz, _ = r_mid_prob.predict_mode("INTRADAY_MODE", now_utc=kz_time)
         assert pred_kz.threshold == 0.41
         assert pred_kz.order_intent == "MARKET_SELL"
 
-        pred_off, _ = r_mid_prob.predict_mode("M15_PRECISION", now_utc=off_time)
+        pred_off, _ = r_mid_prob.predict_mode("INTRADAY_MODE", now_utc=off_time)
         assert pred_off.threshold == 0.43
         assert pred_off.order_intent == "NONE"
         assert pred_off.lot_scale == 0.0
@@ -609,21 +610,21 @@ def test_ml_runner_adaptive_threshold_and_smc_gate_integration(tmp_path) -> None
     # Case 2: P(S)=0.44 passes Asian Off-Killzone ML threshold (0.43), but SMC Veto blocks entry cleanly
     r_high_prob = _make_runner(0.44)
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=veto_gate):
-        pred_veto, _ = r_high_prob.predict_mode("M15_PRECISION", now_utc=off_time)
+        pred_veto, _ = r_high_prob.predict_mode("INTRADAY_MODE", now_utc=off_time)
         assert pred_veto.threshold == 0.43
         assert pred_veto.order_intent == "NONE"
         assert "SMC Veto" in pred_veto.reason
 
     # Case 3: P(S)=0.44 in Asian Off-Killzone + SMC OK executes MARKET_SELL, high confluence yields larger lot_scale
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
-        pred_ok, _ = r_high_prob.predict_mode("M15_PRECISION", now_utc=off_time)
+        pred_ok, _ = r_high_prob.predict_mode("INTRADAY_MODE", now_utc=off_time)
         assert pred_ok.order_intent == "MARKET_SELL"
         assert "SMC OK" in pred_ok.reason
         assert 0.0 < pred_ok.lot_scale < 0.6
 
     r_top_prob = _make_runner(0.62)
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=high_gate):
-        pred_top, _ = r_top_prob.predict_mode("M15_PRECISION", now_utc=kz_time)
+        pred_top, _ = r_top_prob.predict_mode("INTRADAY_MODE", now_utc=kz_time)
         assert pred_top.lot_scale > pred_ok.lot_scale
         assert pred_top.lot_scale >= 0.90
 
@@ -646,7 +647,7 @@ def test_runner_blocks_sl_below_volatility_floor(tmp_path) -> None:
     now_kill = datetime(2026, 11, 16, 13, 30, tzinfo=timezone.utc)
 
     base_pred = MlPrediction(
-        mode="M5_INTRADAY",
+        mode="INTRADAY_MODE",
         bar_time_unix=int(m5_df["t"].iloc[-1]),
         timeframe="M5",
         regime="VOLATILE",
@@ -667,18 +668,18 @@ def test_runner_blocks_sl_below_volatility_floor(tmp_path) -> None:
         verified_for_live=True,
     )
     r_low = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), bridge)
-    r_low._bundles["M5_INTRADAY"] = object()  # type: ignore[assignment]
+    r_low._bundles["INTRADAY_MODE"] = object()  # type: ignore[assignment]
     r_low.predict_mode = MagicMock(return_value=(base_pred, m5_df))
-    _, sig_low, _ = asyncio.run(r_low.step_live_cycle("M5_INTRADAY", "auto", now_utc=now_kill))
+    _, sig_low, _ = asyncio.run(r_low.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_low is not None
     assert sig_low.trade_allowed is False
     assert "volatility floor" in sig_low.reason.lower()
 
     ok_pred = base_pred.model_copy(update={"sl_price": 3841.0, "tp1_price": 3859.0, "tp_price": 3874.0})
     r_ok = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), bridge)
-    r_ok._bundles["M5_INTRADAY"] = object()  # type: ignore[assignment]
+    r_ok._bundles["INTRADAY_MODE"] = object()  # type: ignore[assignment]
     r_ok.predict_mode = MagicMock(return_value=(ok_pred, m5_df))
-    _, sig_ok, _ = asyncio.run(r_ok.step_live_cycle("M5_INTRADAY", "auto", now_utc=now_kill))
+    _, sig_ok, _ = asyncio.run(r_ok.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_ok is not None
     assert sig_ok.trade_allowed is True
 
@@ -704,7 +705,7 @@ def test_runner_tiered_sl_floor_regime_and_prob_gates(tmp_path) -> None:
 
     def _run_case(sl_dist: float, regime: str, prob_long: float, bar_offset: int):
         pred = MlPrediction(
-            mode="M5_INTRADAY",
+            mode="INTRADAY_MODE",
             bar_time_unix=int(m5_df["t"].iloc[-1]) + bar_offset * 300,
             timeframe="M5",
             regime=regime,  # type: ignore[arg-type]
@@ -725,9 +726,9 @@ def test_runner_tiered_sl_floor_regime_and_prob_gates(tmp_path) -> None:
             verified_for_live=True,
         )
         runner = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), bridge)
-        runner._bundles["M5_INTRADAY"] = object()  # type: ignore[assignment]
+        runner._bundles["INTRADAY_MODE"] = object()  # type: ignore[assignment]
         runner.predict_mode = MagicMock(return_value=(pred, m5_df))
-        _, sig, _ = asyncio.run(runner.step_live_cycle("M5_INTRADAY", "auto", now_utc=now_kill))
+        _, sig, _ = asyncio.run(runner.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
         return sig
 
     # 1. SL < $6.00 always blocked even in VOLATILE with high prob
@@ -769,7 +770,7 @@ def test_runner_blocks_b2_pyramid_when_manual_be_before_tp1(tmp_path) -> None:
     now_kill = datetime(2026, 11, 16, 13, 30, tzinfo=timezone.utc)
 
     pred = MlPrediction(
-        mode="M5_INTRADAY",
+        mode="INTRADAY_MODE",
         bar_time_unix=int(m5_df["t"].iloc[-1]),
         timeframe="M5",
         regime="VOLATILE",
@@ -822,9 +823,9 @@ def test_runner_blocks_b2_pyramid_when_manual_be_before_tp1(tmp_path) -> None:
     )
     bridge._atomic_write_json(bridge.state_path, json.loads(state_pre_tp1.model_dump_json()))
     r_block = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), bridge)
-    r_block._bundles["M5_INTRADAY"] = object()  # type: ignore[assignment]
+    r_block._bundles["INTRADAY_MODE"] = object()  # type: ignore[assignment]
     r_block.predict_mode = MagicMock(return_value=(pred, m5_df))
-    _, sig_block, _ = asyncio.run(r_block.step_live_cycle("M5_INTRADAY", "auto", now_utc=now_kill))
+    _, sig_block, _ = asyncio.run(r_block.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_block is not None
     assert sig_block.trade_allowed is False
     assert "pre-tp1" in sig_block.reason.lower()
@@ -835,9 +836,9 @@ def test_runner_blocks_b2_pyramid_when_manual_be_before_tp1(tmp_path) -> None:
     )
     bridge._atomic_write_json(bridge.state_path, json.loads(state_post_tp1.model_dump_json()))
     r_allow = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), bridge)
-    r_allow._bundles["M5_INTRADAY"] = object()  # type: ignore[assignment]
+    r_allow._bundles["INTRADAY_MODE"] = object()  # type: ignore[assignment]
     r_allow.predict_mode = MagicMock(return_value=(pred, m5_df))
-    _, sig_allow, _ = asyncio.run(r_allow.step_live_cycle("M5_INTRADAY", "auto", now_utc=now_kill))
+    _, sig_allow, _ = asyncio.run(r_allow.step_live_cycle("INTRADAY_MODE", "auto", now_utc=now_kill))
     assert sig_allow is not None
     assert sig_allow.trade_allowed is True
 
@@ -855,6 +856,7 @@ def test_runner_blocks_coinflip_ml_probability_gap(tmp_path) -> None:
         ml_models_dir=tmp_path / "models",
         ml_min_prob_gap=0.06,
         ml_ny_min_prob_gap=0.15,
+        ml_h4_ranging_veto=False,
     )
     m15_df = _bars(350, 900)
     m5_df = _bars(500, 300)
@@ -877,15 +879,15 @@ def test_runner_blocks_coinflip_ml_probability_gap(tmp_path) -> None:
 
     def _runner(p_l: float, p_s: float) -> MlSignalRunner:
         r = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
-        r._bundles["M5_INTRADAY"] = TrainedBundle(
-            mode="M5_INTRADAY",
+        r._bundles["INTRADAY_MODE"] = TrainedBundle(
+            mode="INTRADAY_MODE",
             feature_cols=[],
             regime_model=_FakeRegime(),
             xgb_long=_ConstProbModel(p_l),
             xgb_short=_ConstProbModel(p_s),
             threshold=0.41,
             metrics=MlMetricsSummary(
-                mode="M5_INTRADAY",
+                mode="INTRADAY_MODE",
                 trained_at_unix=1795816809,
                 oos_trades=40,
                 oos_win_rate=0.65,
@@ -906,19 +908,19 @@ def test_runner_blocks_coinflip_ml_probability_gap(tmp_path) -> None:
     ny_time = datetime(2026, 11, 30, 13, 30, tzinfo=timezone.utc)
 
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
-        pred_coin, _ = _runner(0.436, 0.437).predict_mode("M5_INTRADAY", now_utc=london_time)
+        pred_coin, _ = _runner(0.436, 0.437).predict_mode("INTRADAY_MODE", now_utc=london_time)
         assert pred_coin.order_intent == "NONE"
         assert "gap veto" in pred_coin.reason.lower()
 
-        pred_lon_ok, _ = _runner(0.35, 0.45).predict_mode("M5_INTRADAY", now_utc=london_time)
+        pred_lon_ok, _ = _runner(0.35, 0.45).predict_mode("INTRADAY_MODE", now_utc=london_time)
         assert pred_lon_ok.order_intent == "MARKET_SELL"
 
-        pred_ny_veto, _ = _runner(0.35, 0.45).predict_mode("M5_INTRADAY", now_utc=ny_time)
+        pred_ny_veto, _ = _runner(0.35, 0.45).predict_mode("INTRADAY_MODE", now_utc=ny_time)
         assert pred_ny_veto.order_intent == "NONE"
         assert "gap veto" in pred_ny_veto.reason.lower()
         assert "0.15" in pred_ny_veto.reason
 
-        pred_ny_ok, _ = _runner(0.30, 0.46).predict_mode("M5_INTRADAY", now_utc=ny_time)
+        pred_ny_ok, _ = _runner(0.30, 0.46).predict_mode("INTRADAY_MODE", now_utc=ny_time)
         assert pred_ny_ok.order_intent == "MARKET_SELL"
 
 
@@ -954,16 +956,17 @@ def test_predict_mode_populates_macro_shadow_without_altering_execution(tmp_path
         ml_models_dir=tmp_path / "models",
         ml_smc_gate_enabled=True,
         ml_min_prob_gap=0.06,
+        ml_h4_ranging_veto=False,
     )
     bundle = TrainedBundle(
-        mode="M5_INTRADAY",
+        mode="INTRADAY_MODE",
         feature_cols=list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"],
         regime_model=reg,
         xgb_long=_ConstProb(0.55),
         xgb_short=_ConstProb(0.30),
         threshold=0.41,
         metrics=MlMetricsSummary(
-            mode="M5_INTRADAY",
+            mode="INTRADAY_MODE",
             trained_at_unix=1795816809,
             oos_trades=30,
             oos_win_rate=0.65,
@@ -975,9 +978,9 @@ def test_predict_mode_populates_macro_shadow_without_altering_execution(tmp_path
     )
 
     r_ok = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
-    r_ok._bundles["M5_INTRADAY"] = bundle
+    r_ok._bundles["INTRADAY_MODE"] = bundle
     r_err = MlSignalRunner(settings, _RaisingMacroFeed(m15_df, m5_df), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
-    r_err._bundles["M5_INTRADAY"] = bundle
+    r_err._bundles["INTRADAY_MODE"] = bundle
 
     pass_gate = SmcMlGateResult(
         allowed=True, path="inst_trend", reason="SMC OK [Trend]: test",
@@ -986,8 +989,8 @@ def test_predict_mode_populates_macro_shadow_without_altering_execution(tmp_path
     )
     kz_time = datetime(2026, 11, 30, 13, 30, tzinfo=timezone.utc)
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
-        p_ok, _ = r_ok.predict_mode("M5_INTRADAY", now_utc=kz_time)
-        p_err, _ = r_err.predict_mode("M5_INTRADAY", now_utc=kz_time)
+        p_ok, _ = r_ok.predict_mode("INTRADAY_MODE", now_utc=kz_time)
+        p_err, _ = r_err.predict_mode("INTRADAY_MODE", now_utc=kz_time)
 
     # Identical execution decisions regardless of macro shadow availability
     assert p_ok.order_intent == p_err.order_intent == "MARKET_BUY"
@@ -1081,16 +1084,17 @@ def test_p0b_flash_spike_guard_blocks_extreme_tr(tmp_path) -> None:
         ml_models_dir=tmp_path / "models",
         ml_flash_spike_atr_mult=2.8,
         ml_loss_cooldown_minutes=0,
+        ml_h4_ranging_veto=False,
     )
     bundle = TrainedBundle(
-        mode="M5_INTRADAY",
+        mode="INTRADAY_MODE",
         feature_cols=list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"],
         regime_model=reg,
         xgb_long=_ConstProb(0.55),
         xgb_short=_ConstProb(0.30),
         threshold=0.41,
         metrics=MlMetricsSummary(
-            mode="M5_INTRADAY",
+            mode="INTRADAY_MODE",
             trained_at_unix=1795816809,
             oos_trades=30,
             oos_win_rate=0.65,
@@ -1101,7 +1105,7 @@ def test_p0b_flash_spike_guard_blocks_extreme_tr(tmp_path) -> None:
         ),
     )
     runner = MlSignalRunner(settings, _FakeFeed(m15_df, m5_df), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
-    runner._bundles["M5_INTRADAY"] = bundle
+    runner._bundles["INTRADAY_MODE"] = bundle
     pass_gate = SmcMlGateResult(
         allowed=True, path="inst_trend", reason="SMC OK [Trend]: test",
         h1_trend="BULLISH", h1_pd=0.35, m15_trend="BULLISH", m15_pd=0.35,
@@ -1109,7 +1113,7 @@ def test_p0b_flash_spike_guard_blocks_extreme_tr(tmp_path) -> None:
     )
     kz_time = datetime(2026, 11, 30, 8, 30, tzinfo=timezone.utc)
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
-        _, payload, emitted = asyncio.run(runner.step_live_cycle("M5_INTRADAY", "auto", now_utc=kz_time))
+        _, payload, emitted = asyncio.run(runner.step_live_cycle("INTRADAY_MODE", "auto", now_utc=kz_time))
     assert emitted is True
     assert payload is not None
     assert payload.trade_allowed is False
@@ -1155,16 +1159,17 @@ def test_loss_only_same_side_cooldown(tmp_path) -> None:
         ml_flash_spike_atr_mult=0.0,
         ml_loss_cooldown_minutes=30,
         ml_min_sl_usd=0.0,
+        ml_h4_ranging_veto=False,
     )
     bundle = TrainedBundle(
-        mode="M5_INTRADAY",
+        mode="INTRADAY_MODE",
         feature_cols=list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"],
         regime_model=reg,
         xgb_long=_ConstProb(0.55),
         xgb_short=_ConstProb(0.30),
         threshold=0.41,
         metrics=MlMetricsSummary(
-            mode="M5_INTRADAY",
+            mode="INTRADAY_MODE",
             trained_at_unix=1795816809,
             oos_trades=30,
             oos_win_rate=0.65,
@@ -1185,9 +1190,9 @@ def test_loss_only_same_side_cooldown(tmp_path) -> None:
     # 1) Recent BUY loss (5m ago) blocks MARKET_BUY
     loss_deals = [EaClosedDeal(pos_id=101, side="BUY", volume=0.50, close_price=3650.0, net_pnl=-250.0, closed_at=now_unix - 300)]
     r_loss = MlSignalRunner(settings, _DealsFeed(m15_df, m5_df, loss_deals), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
-    r_loss._bundles["M5_INTRADAY"] = bundle
+    r_loss._bundles["INTRADAY_MODE"] = bundle
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
-        _, p_loss, _ = asyncio.run(r_loss.step_live_cycle("M5_INTRADAY", "auto", now_utc=kz_time))
+        _, p_loss, _ = asyncio.run(r_loss.step_live_cycle("INTRADAY_MODE", "auto", now_utc=kz_time))
     assert p_loss is not None and p_loss.trade_allowed is False
     assert "Loss-only 30m same-side cooldown" in p_loss.reason
 
@@ -1197,9 +1202,9 @@ def test_loss_only_same_side_cooldown(tmp_path) -> None:
         EaClosedDeal(pos_id=103, side="SELL", volume=0.50, close_price=3655.0, net_pnl=-200.0, closed_at=now_unix - 180),
     ]
     r_win = MlSignalRunner(settings, _DealsFeed(m15_df, m5_df, win_and_opp_deals), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
-    r_win._bundles["M5_INTRADAY"] = bundle
+    r_win._bundles["INTRADAY_MODE"] = bundle
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
-        _, p_win, _ = asyncio.run(r_win.step_live_cycle("M5_INTRADAY", "auto", now_utc=kz_time))
+        _, p_win, _ = asyncio.run(r_win.step_live_cycle("INTRADAY_MODE", "auto", now_utc=kz_time))
     assert p_win is not None and p_win.trade_allowed is True
 
 
@@ -1299,16 +1304,17 @@ def test_loss_cooldown_ignores_manual_trades_magic_zero(tmp_path: Path) -> None:
         ml_loss_cooldown_minutes=30,
         ml_min_sl_usd=0.0,
         ml_max_sl_usd=50.0,
+        ml_h4_ranging_veto=False,
     )
     bundle = TrainedBundle(
-        mode="M5_INTRADAY",
+        mode="INTRADAY_MODE",
         feature_cols=list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"],
         regime_model=reg,
         xgb_long=_ConstProb(0.65),
         xgb_short=_ConstProb(0.25),
         threshold=0.41,
         metrics=MlMetricsSummary(
-            mode="M5_INTRADAY",
+            mode="INTRADAY_MODE",
             trained_at_unix=1700000000,
             oos_trades=40,
             oos_win_rate=0.65,
@@ -1329,19 +1335,183 @@ def test_loss_cooldown_ignores_manual_trades_magic_zero(tmp_path: Path) -> None:
     # 1) Manual BUY loss (magic=0, 5m ago) must NOT block MARKET_BUY
     manual_loss = [EaClosedDeal(pos_id=201, side="BUY", volume=0.50, close_price=3650.0, net_pnl=-250.0, closed_at=now_unix - 300, magic=0)]
     r_man = MlSignalRunner(settings, _DealsFeed(m15_df, m5_df, manual_loss), _FakeFeeds(), Mt5Bridge(settings.bridge_dir))
-    r_man._bundles["M5_INTRADAY"] = bundle
+    r_man._bundles["INTRADAY_MODE"] = bundle
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
-        _, p_man, _ = asyncio.run(r_man.step_live_cycle("M5_INTRADAY", "auto", now_utc=kz_time))
+        _, p_man, _ = asyncio.run(r_man.step_live_cycle("INTRADAY_MODE", "auto", now_utc=kz_time))
     assert p_man is not None and p_man.trade_allowed is True
 
     # 2) EA BUY loss (magic=20261114, 5m ago) DOES block MARKET_BUY
     ea_loss = [EaClosedDeal(pos_id=202, side="BUY", volume=0.50, close_price=3650.0, net_pnl=-250.0, closed_at=now_unix - 300, magic=20261114)]
     r_ea = MlSignalRunner(settings, _DealsFeed(m15_df, m5_df, ea_loss), _FakeFeeds(), Mt5Bridge(settings.bridge_dir))
-    r_ea._bundles["M5_INTRADAY"] = bundle
+    r_ea._bundles["INTRADAY_MODE"] = bundle
     with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
-        _, p_ea, _ = asyncio.run(r_ea.step_live_cycle("M5_INTRADAY", "auto", now_utc=kz_time))
+        _, p_ea, _ = asyncio.run(r_ea.step_live_cycle("INTRADAY_MODE", "auto", now_utc=kz_time))
     assert p_ea is not None and p_ea.trade_allowed is False
     assert "Loss-only 30m same-side cooldown" in p_ea.reason
+
+
+def test_h4_ranging_veto_blocks_both_sleeves_and_allows_trending(tmp_path) -> None:
+    from unittest.mock import patch
+    from python.src.ml_features import FEATURE_COLUMNS, REGIME_COLUMNS, compute_features
+    from python.src.ml_regime import RegimeModel
+    from python.src.ml_trainer import TrainedBundle
+    from python.src.schemas import MlMetricsSummary
+    from python.src.smc import SmcMlGateResult
+
+    m5_df = _bars(500, 300)
+    m15_df = _bars(350, 900)
+    # Flat oscillating H4 bars -> RANGING structure
+    h4_range = _make_df([(3650.0, 3660.0, 3640.0, 3650.0) for _ in range(40)], step=14400)
+    # Rising H4 bars with HH/HL -> BULLISH structure
+    h4_bull_closes = [
+        3600, 3610, 3620, 3612, 3605, 3615, 3625, 3638, 3628, 3620, 3632, 3645, 3658, 3670, 3660, 3672, 3685, 3695
+    ]
+    h4_bull = _make_df([(c - 2.0, c + 3.0, c - 3.0, c) for c in h4_bull_closes], step=14400)
+
+    feats = compute_features(m5_df, htf_df=m15_df)
+    reg = RegimeModel.fit(feats[list(REGIME_COLUMNS)].to_numpy(dtype=float))
+
+    class _ConstProb:
+        def __init__(self, p1: float) -> None:
+            self._p1 = p1
+
+        def predict_proba(self, X):
+            return np.tile([1.0 - self._p1, self._p1], (len(X), 1))
+
+    class _H4Feed(_FakeFeed):
+        def __init__(self, m15, m5, h4):
+            super().__init__(m15, m5)
+            self._h4 = h4
+
+        def fetch_closed_bars(self, tf: str, count: int) -> pd.DataFrame:
+            if tf == "H4":
+                return self._h4
+            return super().fetch_closed_bars(tf, count)
+
+    settings = Settings(
+        _env_file=None,
+        ml_models_dir=tmp_path / "models",
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_h4_ranging_veto=True,
+        ml_sleeve2_enabled=True,
+    )
+    bundle = TrainedBundle(
+        mode="INTRADAY_MODE",
+        feature_cols=list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"],
+        regime_model=reg,
+        xgb_long=_ConstProb(0.58),
+        xgb_short=_ConstProb(0.30),
+        threshold=0.41,
+        metrics=MlMetricsSummary(
+            mode="INTRADAY_MODE",
+            trained_at_unix=1700000000,
+            oos_trades=30,
+            oos_win_rate=0.70,
+            oos_profit_factor=2.5,
+            oos_net_pnl_usd=1000.0,
+            chosen_threshold=0.41,
+            verified_for_live=True,
+        ),
+    )
+    pass_gate = SmcMlGateResult(
+        allowed=True, path="inst_trend", reason="SMC OK [Trend]: test",
+        h1_trend="BULLISH", h1_pd=0.35, m15_trend="BULLISH", m15_pd=0.35,
+        factors=("BullOB",), confluence_score=0.70,
+    )
+    kz_time = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+
+    # 1) H4=RANGING blocks BOTH Sleeve 1 and Sleeve 2
+    r_rng = MlSignalRunner(settings, _H4Feed(m15_df, m5_df, h4_range), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
+    r_rng._bundles["INTRADAY_MODE"] = bundle
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate), \
+         patch("python.src.ml_engine.evaluate_sleeve2_bar") as mock_s2:
+        pred_rng, _ = r_rng.predict_mode("INTRADAY_MODE", now_utc=kz_time)
+    assert pred_rng.order_intent == "NONE"
+    assert "H4 Ranging chop veto" in pred_rng.reason
+    mock_s2.assert_not_called()
+
+    # 2) H4=BULLISH allows normal Sleeve 1 execution
+    r_bull = MlSignalRunner(settings, _H4Feed(m15_df, m5_df, h4_bull), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
+    r_bull._bundles["INTRADAY_MODE"] = bundle
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=pass_gate):
+        pred_bull, _ = r_bull.predict_mode("INTRADAY_MODE", now_utc=kz_time)
+    assert pred_bull.order_intent == "MARKET_BUY"
+
+
+def test_ny_counter_trend_blocked_while_london_allowed(tmp_path) -> None:
+    from unittest.mock import patch
+    from python.src.ml_features import FEATURE_COLUMNS, REGIME_COLUMNS, compute_features
+    from python.src.ml_regime import RegimeModel
+    from python.src.ml_trainer import TrainedBundle
+    from python.src.schemas import MlMetricsSummary
+    from python.src.smc import SmcMlGateResult
+
+    m5_df = _bars(500, 300)
+    m15_df = _bars(350, 900)
+    h4_bull_closes = [
+        3600, 3610, 3620, 3612, 3605, 3615, 3625, 3638, 3628, 3620, 3632, 3645, 3658, 3670, 3660, 3672, 3685, 3695
+    ]
+    h4_bull = _make_df([(c - 2.0, c + 3.0, c - 3.0, c) for c in h4_bull_closes], step=14400)
+    feats = compute_features(m5_df, htf_df=m15_df)
+    reg = RegimeModel.fit(feats[list(REGIME_COLUMNS)].to_numpy(dtype=float))
+
+    class _ConstProb:
+        def __init__(self, p1: float) -> None:
+            self._p1 = p1
+
+        def predict_proba(self, X):
+            return np.tile([1.0 - self._p1, self._p1], (len(X), 1))
+
+    class _H4Feed(_FakeFeed):
+        def fetch_closed_bars(self, tf: str, count: int) -> pd.DataFrame:
+            if tf == "H4":
+                return h4_bull
+            return super().fetch_closed_bars(tf, count)
+
+    settings = Settings(
+        _env_file=None,
+        ml_models_dir=tmp_path / "models",
+        mt5_common_files_dir=tmp_path / "bridge",
+        ml_block_ny_counter_trend=True,
+        ml_h4_ranging_veto=True,
+        ml_sleeve2_enabled=False,
+    )
+    bundle = TrainedBundle(
+        mode="INTRADAY_MODE",
+        feature_cols=list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"],
+        regime_model=reg,
+        xgb_long=_ConstProb(0.30),
+        xgb_short=_ConstProb(0.58),
+        threshold=0.41,
+        metrics=MlMetricsSummary(
+            mode="INTRADAY_MODE",
+            trained_at_unix=1700000000,
+            oos_trades=30,
+            oos_win_rate=0.70,
+            oos_profit_factor=2.5,
+            oos_net_pnl_usd=1000.0,
+            chosen_threshold=0.41,
+            verified_for_live=True,
+        ),
+    )
+    ct_gate = SmcMlGateResult(
+        allowed=True, path="inst_counter", reason="SMC OK [Counter-CT]: test",
+        h1_trend="BULLISH", h1_pd=0.88, m15_trend="RANGING", m15_pd=0.82,
+        factors=("BSL_Sweep",), confluence_score=0.50,
+    )
+    london_dt = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+    ny_dt = datetime(2026, 12, 10, 14, 0, tzinfo=timezone.utc)
+
+    runner = MlSignalRunner(settings, _H4Feed(m15_df, m5_df), _FakeDataFeeds(), Mt5Bridge(settings.bridge_dir))
+    runner._bundles["INTRADAY_MODE"] = bundle
+
+    with patch("python.src.ml_engine.evaluate_smc_ml_gate", return_value=ct_gate):
+        p_lon, _ = runner.predict_mode("INTRADAY_MODE", now_utc=london_dt)
+        p_ny, _ = runner.predict_mode("INTRADAY_MODE", now_utc=ny_dt)
+
+    assert p_lon.order_intent == "MARKET_SELL"
+    assert p_ny.order_intent == "NONE"
+    assert "blocked_ny_counter" in p_ny.reason
 
 
 

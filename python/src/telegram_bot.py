@@ -131,8 +131,12 @@ class TelegramController:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             strat = raw.get("strategy_mode")
-            if strat in {"M15_PRECISION", "M5_INTRADAY"}:
-                self.runtime.strategy_mode = strat
+            if isinstance(strat, str) and strat.strip().upper() in {
+                "INTRADAY_MODE",
+                "M5_INTRADAY",
+                "M15_PRECISION",
+            }:
+                self.runtime.strategy_mode = "INTRADAY_MODE"
             saved_mode = raw.get("mode")
             if saved_mode in {"auto", "confirm", "pause"}:
                 if (
@@ -538,9 +542,7 @@ class TelegramController:
     def _format_menu_text(self) -> str:
         mode_map = {"auto": "◉ AUTO", "confirm": "◇ CONFIRM", "pause": "○ PAUSED"}
         mode_badge = mode_map.get(self.runtime.mode, self.runtime.mode.upper())
-        strat_label = (
-            "M15 Precision · B2" if self.runtime.strategy_mode == "M15_PRECISION" else "M5 Intraday · B2"
-        )
+        strat_label = "Intraday Mode · B2"
         if self.ml_runner is not None:
             ver_tag = (
                 "✓ VERIFIED"
@@ -595,8 +597,7 @@ class TelegramController:
                 InlineKeyboardButton(_mode_label("pause", "Stop"), callback_data="menu:mode:pause"),
             ],
             [
-                InlineKeyboardButton(_strat_label("M15_PRECISION", "M15 B2"), callback_data="strategy:M15_PRECISION"),
-                InlineKeyboardButton(_strat_label("M5_INTRADAY", "M5 B2"), callback_data="strategy:M5_INTRADAY"),
+                InlineKeyboardButton(_strat_label("INTRADAY_MODE", "Intraday Mode"), callback_data="strategy:INTRADAY_MODE"),
             ],
             [
                 InlineKeyboardButton("◈ Status", callback_data="menu:status"),
@@ -650,7 +651,7 @@ class TelegramController:
             "<code>└──────────────────────────┘</code>",
             f"<b>ACTIVE</b>  <code>{self.runtime.strategy_mode} (V3 SMC + B2 · {lot_lo:.2f}-{lot_hi:.2f} · {eq_mult:.2f}x)</code>",
         ]
-        for mode_name in ("M15_PRECISION", "M5_INTRADAY"):
+        for mode_name in ("INTRADAY_MODE",):
             bundle = (
                 self.ml_runner.get_bundle(mode_name)  # type: ignore[arg-type]
                 if self.ml_runner is not None
@@ -683,8 +684,7 @@ class TelegramController:
     def _ml_models_keyboard(self) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup([
             [
-                InlineKeyboardButton("M15 Precision", callback_data="strategy:M15_PRECISION"),
-                InlineKeyboardButton("M5 Intraday", callback_data="strategy:M5_INTRADAY"),
+                InlineKeyboardButton("■ Intraday Mode", callback_data="strategy:INTRADAY_MODE"),
             ],
             [
                 InlineKeyboardButton("↻ Retrain Active ML", callback_data="ml:retrain"),
@@ -1143,7 +1143,7 @@ class TelegramController:
             self._save_runtime_state()
             self.bridge.send_command("RESUME")
             await update.message.reply_text(
-                f"⚠️ AUTO blocked: {self.runtime.strategy_mode} ML bundle is unverified (PF < 1.05 or trades < 20). Staying in CONFIRM."
+                f"⚠️ AUTO blocked: {self.runtime.strategy_mode} ML bundle is unverified (PF < {self.settings.ml_min_profit_factor:.2f} or trades < {self.settings.ml_min_oos_trades}). Staying in CONFIRM."
             )
             return
 
@@ -1318,7 +1318,7 @@ class TelegramController:
                 if query.message is not None:
                     await query.message.reply_text(
                         f"× <b>Cannot enable AUTO:</b> <code>{self.runtime.strategy_mode}</code> ML bundle is unverified "
-                        "(PF &lt; 1.05 or OOS trades &lt; 20). Staying in <b>CONFIRM/PAUSE</b> — tap <b>Retrain ML</b> first.",
+                        f"(PF &lt; {self.settings.ml_min_profit_factor:.2f} or OOS trades &lt; {self.settings.ml_min_oos_trades}). Staying in <b>CONFIRM/PAUSE</b> — tap <b>Retrain ML</b> first.",
                         parse_mode=ParseMode.HTML,
                     )
                 return
@@ -1341,11 +1341,22 @@ class TelegramController:
             return
 
         if data.startswith("strategy:"):
-            raw_strat = data.split(":", 1)[1]
-            if raw_strat not in {"M15_PRECISION", "M5_INTRADAY"}:
+            raw_strat = data.split(":", 1)[1].strip().upper()
+            if raw_strat == "M15_PRECISION":
+                self.runtime.strategy_mode = "INTRADAY_MODE"
+                self._save_runtime_state()
+                await self._safe_answer(
+                    query, "M15 Precision has been removed; using Intraday Mode"
+                )
+                await self._edit_menu_safely(
+                    query,
+                    unchanged_notice="■ M15 Precision was removed; active strategy is <b>Intraday Mode</b>.",
+                )
+                return
+            if raw_strat not in {"INTRADAY_MODE", "M5_INTRADAY"}:
                 await self._safe_answer(query, "Unknown strategy mode")
                 return
-            new_strat: StrategyMode = raw_strat  # type: ignore[assignment]
+            new_strat: StrategyMode = "INTRADAY_MODE"
             already_selected = self.runtime.strategy_mode == new_strat
             self.runtime.strategy_mode = new_strat
             self._save_runtime_state()
@@ -1641,7 +1652,7 @@ class TelegramController:
             )
 
     async def scheduled_ml_cycle_job(self, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Poll closed M15/M5 bars every 15s and execute/queue ML signals on bar close."""
+        """Poll closed M5 bars every 15s and execute/queue ML signals on bar close."""
         if self.ml_runner is None or self.runtime.mode == "pause":
             return
         try:
@@ -1769,7 +1780,7 @@ class TelegramController:
                 logger.debug("Post-news scanner skipped: %s", exc)
 
     async def scheduled_ml_retrain_job(self, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Daily walk-forward retrain across both strategy modes at rollover hour."""
+        """Daily walk-forward retrain for Intraday Mode at rollover hour."""
         if self.ml_runner is None:
             return
         for strat in self.settings.nightly_retrain_modes_list():

@@ -40,34 +40,22 @@ def _trend_bars(n: int = 1000, step: int = 900, drift: float = 0.45, noise: floa
 
 
 def test_mode_specs_constants():
-    assert "M15_PRECISION" in MODE_SPECS
-    assert "M5_INTRADAY" in MODE_SPECS
+    assert list(MODE_SPECS.keys()) == ["INTRADAY_MODE"]
+    assert "M15_PRECISION" not in MODE_SPECS
+    assert "M5_INTRADAY" not in MODE_SPECS
 
-    m15 = MODE_SPECS["M15_PRECISION"]
-    assert m15.sl_atr == 1.5
-    assert m15.tp_atr == 2.4
-    assert m15.horizon_bars == 16
-    assert m15.bar_seconds == 900
-    assert m15.timeframe == "M15"
-    assert m15.tp1_atr == 1.5
-    assert m15.layer_tp1_atr == 1.25
-    assert m15.tp2_atr == 5.0
-    assert m15.trail_atr == 1.5
-    assert m15.be_buffer_usd == 0.30
-    assert m15.runner_horizon_bars == 32
-
-    m5 = MODE_SPECS["M5_INTRADAY"]
-    assert m5.sl_atr == 1.5
-    assert m5.tp_atr == 2.25
-    assert m5.horizon_bars == 24
-    assert m5.bar_seconds == 300
-    assert m5.timeframe == "M5"
-    assert m5.tp1_atr == 0.90
-    assert m5.layer_tp1_atr == 1.25
-    assert m5.tp2_atr == 6.0
-    assert m5.trail_atr == 1.25
-    assert m5.be_buffer_usd == 0.30
-    assert m5.runner_horizon_bars == 32
+    m = MODE_SPECS["INTRADAY_MODE"]
+    assert m.sl_atr == 1.5
+    assert m.tp_atr == 2.25
+    assert m.horizon_bars == 24
+    assert m.bar_seconds == 300
+    assert m.timeframe == "M5"
+    assert m.tp1_atr == 0.90
+    assert m.layer_tp1_atr == 1.25
+    assert m.tp2_atr == 6.0
+    assert m.trail_atr == 1.25
+    assert m.be_buffer_usd == 0.30
+    assert m.runner_horizon_bars == 32
 
 
 def test_compute_split_tp_outcomes_tp1_be_and_runner_trail():
@@ -314,7 +302,7 @@ def test_failed_retrain_preserves_prior_verified_bundle_or_marks_unverified(tmp_
 
     # First run with impossible PF=99.0 gate and no prior bundle -> unverified
     bundle_fail = train_and_validate_mode(
-        mode="M15_PRECISION",
+        mode="INTRADAY_MODE",
         df=df,
         htf_df=None,
         models_dir=models_dir,
@@ -326,7 +314,7 @@ def test_failed_retrain_preserves_prior_verified_bundle_or_marks_unverified(tmp_
 
     # Run with relaxed gate -> verified bundle saved on disk
     bundle_ok = train_and_validate_mode(
-        mode="M15_PRECISION",
+        mode="INTRADAY_MODE",
         df=df,
         htf_df=None,
         models_dir=models_dir,
@@ -338,7 +326,7 @@ def test_failed_retrain_preserves_prior_verified_bundle_or_marks_unverified(tmp_
 
     # Next retrain fails -> prior verified bundle on disk must be preserved!
     bundle_fail2 = train_and_validate_mode(
-        mode="M15_PRECISION",
+        mode="INTRADAY_MODE",
         df=df,
         htf_df=None,
         models_dir=models_dir,
@@ -347,41 +335,41 @@ def test_failed_retrain_preserves_prior_verified_bundle_or_marks_unverified(tmp_
     )
     assert bundle_fail2.metrics.verified_for_live is False
 
-    reloaded = load_bundle("M15_PRECISION", models_dir)
+    reloaded = load_bundle("INTRADAY_MODE", models_dir)
     assert reloaded is not None
     assert reloaded.metrics.verified_for_live is True
     assert reloaded.metrics.trained_at_unix == saved_ts
 
 
-def test_train_and_validate_mode_m5_with_htf(tmp_path):
+def test_train_and_validate_mode_intraday_with_htf(tmp_path):
     models_dir = tmp_path / "models"
     df_m5 = _trend_bars(1200, step=300)
     df_m15 = _trend_bars(400, step=900)
 
     bundle = train_and_validate_mode(
-        mode="M5_INTRADAY",
+        mode="INTRADAY_MODE",
         df=df_m5,
         htf_df=df_m15,
         models_dir=models_dir,
         min_pf=0.10,
         min_trades=1,
     )
-    assert bundle.mode == "M5_INTRADAY"
+    assert bundle.mode == "INTRADAY_MODE"
     assert len(bundle.feature_cols) == 44
-    assert bundle.metrics.mode == "M5_INTRADAY"
+    assert bundle.metrics.mode == "INTRADAY_MODE"
 
-    reloaded = load_bundle("M5_INTRADAY", models_dir)
+    reloaded = load_bundle("INTRADAY_MODE", models_dir)
     assert reloaded is not None
-    assert reloaded.mode == "M5_INTRADAY"
+    assert reloaded.mode == "INTRADAY_MODE"
 
 
 def test_load_bundle_missing_or_corrupted(tmp_path):
-    assert load_bundle("M15_PRECISION", tmp_path / "nonexistent") is None
+    assert load_bundle("INTRADAY_MODE", tmp_path / "nonexistent") is None
 
     bad_dir = tmp_path / "bad"
     bad_dir.mkdir(parents=True)
-    (bad_dir / "m15_precision_bundle.joblib").write_text("corrupted bytes", encoding="utf-8")
-    assert load_bundle("M15_PRECISION", bad_dir) is None
+    (bad_dir / "intraday_mode_bundle.joblib").write_text("corrupted bytes", encoding="utf-8")
+    assert load_bundle("INTRADAY_MODE", bad_dir) is None
 
 
 def test_single_class_fallback_wrapper():
@@ -489,8 +477,8 @@ def test_simulate_finalized_oos_components_matches_public_wrapper() -> None:
     pl = np.full(n, 0.55)
     ps = np.full(n, 0.30)
     kw = dict(m15_df=df, h1_df=None, smc_gate_enabled=False, require_killzone=False, min_sl_usd=0.0, max_sl_usd=20.0)
-    tr, w_cnt, gp, gl, net = _simulate_finalized_oos_components(df, sl, pl, ps, "M5_INTRADAY", 0.42, **kw)
-    tr2, wr2, pf2, net2 = simulate_finalized_oos_backtest(df, sl, pl, ps, "M5_INTRADAY", 0.42, **kw)
+    tr, w_cnt, gp, gl, net = _simulate_finalized_oos_components(df, sl, pl, ps, "INTRADAY_MODE", 0.42, **kw)
+    tr2, wr2, pf2, net2 = simulate_finalized_oos_backtest(df, sl, pl, ps, "INTRADAY_MODE", 0.42, **kw)
     assert tr == tr2
     assert np.isclose(net, net2, atol=1e-3)
     if tr > 0:

@@ -105,7 +105,7 @@ def test_generate_weekly_report_separates_manual_and_buckets(tmp_path: Path) -> 
 
     models_dir = tmp_path / "models"
     models_dir.mkdir()
-    (models_dir / "m5_intraday_metrics.json").write_text(
+    (models_dir / "intraday_mode_metrics.json").write_text(
         json.dumps({"verified_for_live": True, "oos_trades": 20, "oos_win_rate": 0.65, "oos_profit_factor": 2.1, "chosen_threshold": 0.42}),
         encoding="utf-8",
     )
@@ -193,7 +193,7 @@ def test_format_weekly_audit_html_compact_and_accurate(tmp_path: Path) -> None:
 
     models_dir = tmp_path / "models"
     models_dir.mkdir()
-    (models_dir / "m5_intraday_metrics.json").write_text(
+    (models_dir / "intraday_mode_metrics.json").write_text(
         json.dumps({"verified_for_live": True, "oos_trades": 23, "oos_win_rate": 0.69, "oos_profit_factor": 10.51, "chosen_threshold": 0.42}),
         encoding="utf-8",
     )
@@ -217,7 +217,7 @@ def test_format_weekly_audit_html_compact_and_accurate(tmp_path: Path) -> None:
         end_date=dt.date(2026, 12, 12),
         models_dir=models_dir,
     )
-    assert "Live vs OOS Drift (M5):" in md
+    assert "Live vs OOS Drift (Intraday):" in md
 
 
 def test_weekly_audit_includes_macro_shadow_breakdowns_when_tagged(tmp_path: Path) -> None:

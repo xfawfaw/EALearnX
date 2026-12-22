@@ -561,14 +561,17 @@ def generate_weekly_report(
             f"OOS trades=`{m.get('oos_trades')}`{low_sample}, WR=`{float(m.get('oos_win_rate', 0))*100:.1f}%`, "
             f"PF=`{float(m.get('oos_profit_factor', 0)):.2f}`, th=`{m.get('chosen_threshold')}`"
         )
-    m5 = next((m for m in model_metrics if m.get("name") == "m5_intraday_metrics.json"), None)
+    m5 = next(
+        (m for m in model_metrics if m.get("name") in ("intraday_mode_metrics.json", "m5_intraday_metrics.json")),
+        None,
+    )
     if m5 is not None and week_ea_sum.count > 0:
         oos_wr = float(m5.get("oos_win_rate", 0.0)) * 100.0
         oos_pf = float(m5.get("oos_profit_factor", 0.0))
         wr_delta = week_ea_sum.win_rate_pct - oos_wr
         drift_flag = " ⚠️ Drift watch" if (week_ea_sum.count >= 15 and week_ea_sum.profit_factor < 1.15) else ""
         lines.append(
-            f"- **Live vs OOS Drift (M5):** WR `{week_ea_sum.win_rate_pct:.1f}%` vs `{oos_wr:.1f}%` (`{wr_delta:+.1f}%`) | "
+            f"- **Live vs OOS Drift (Intraday):** WR `{week_ea_sum.win_rate_pct:.1f}%` vs `{oos_wr:.1f}%` (`{wr_delta:+.1f}%`) | "
             f"PF `{_fmt_pf(week_ea_sum.profit_factor)}` vs `{oos_pf:.2f}`{drift_flag}"
         )
     if log_counts is not None and logs_dir is not None:
@@ -681,12 +684,15 @@ def format_weekly_audit_html(
 
     # Health line
     health_parts: list[str] = []
-    m5 = next((m for m in model_metrics if m.get("name") == "m5_intraday_metrics.json"), None)
+    m5 = next(
+        (m for m in model_metrics if m.get("name") in ("intraday_mode_metrics.json", "m5_intraday_metrics.json")),
+        None,
+    )
     if m5 is not None:
         oos_n = int(m5.get("oos_trades", 0))
         low_tag = " low-n" if oos_n < 30 else ""
         health_parts.append(
-            f"M5 OOS PF <code>{float(m5.get('oos_profit_factor', 0)):.2f}</code> (<code>{oos_n}t</code>{low_tag})"
+            f"Intraday OOS PF <code>{float(m5.get('oos_profit_factor', 0)):.2f}</code> (<code>{oos_n}t</code>{low_tag})"
         )
     if log_counts is not None:
         health_parts.append(f"Logs <code>{log_counts[0]}E/{log_counts[1]}W</code>")

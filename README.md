@@ -19,7 +19,7 @@ flowchart LR
     MT5["Exness MT5 Desktop<br/>(EA_LearningX_Gold.mq5)"] -->|"ea_state.json<br/>market_context.json"| IPC["Common Files IPC Bridge<br/>(EA-LearningX)"]
     IPC -->|"ai_signal.json<br/>ea_command.json"| MT5
     MT5 -.->|"Closed Bars & Deal History"| FEED["Mt5Feed & Full-History Sync<br/>(mt5_feed.py)"]
-    FEED --> ML["ML Engine (M5_INTRADAY / M15_PRECISION)<br/>(41 Features + 3-State HMM + XGBoost)"]
+    FEED --> ML["ML Engine (INTRADAY_MODE)<br/>(41 Features + 3-State HMM + XGBoost)"]
     ML --> SMC["V3 SMC Gate<br/>(Live H1 P/D + OB/FVG/Sweep/CHoCH)"]
     SMC -->|"Validated Signal"| IPC
     FEED --> DB["SQLite Journal<br/>(data/journal.db)"]
@@ -40,25 +40,27 @@ flowchart LR
 ## Strategy A++
 
 > [!TIP]
-> **Recommended Active Strategy:** **`[■ M5 B2]`** (`M5_INTRADAY`, default) + **`Auto`** + **`KillZone: ON`** in Telegram. `M15_PRECISION` remains available as a secondary mode.
+> **Active Strategy:** **`[■ Intraday Mode]`** (`INTRADAY_MODE`, sole strategy) + **`Auto`** + **`KillZone: ON`** in Telegram.
 
-Live **Strategy A++** runs `M5_INTRADAY` with:
+Live **Intraday Mode** (`INTRADAY_MODE`, M5 trigger + M15 HTF + H1/H4 structure) runs with:
 - **Live `H1 P/D` & Institutional `0.75× ATR` SMC Gate (P1):** `evaluate_smc_ml_gate()` evaluates current closed M15 `px` inside the H1 swing range (`[swing_low, swing_high]`) and requires price within **`0.75× M15 ATR`** of an unmitigated **Volumetric/Displacement OB (`rvol >= 1.10`)**, **Breaker Block**, or **FVG** (or local Sweep/CHoCH, or London `07:00–12:00 UTC` PDH/PDL/Asia Judas `KeyRaid` with-trend only; un-swept liquidity pools do not trigger), with a **`0.50× M15 ATR` Opposing Headwind Veto** blocking entries straight into opposing OBs/FVGs.
+- **H4 Ranging Chop Veto (`ml_h4_ranging_veto = True`):** Blocks fresh Sleeve 1 and Sleeve 2 entries whenever causal H4 market structure is `RANGING`, keeping capital out of low-follow-through consolidation chop.
+- **NY Counter-Trend Guard (`ml_block_ny_counter_trend = True`):** Disables Sleeve 1 `inst_counter` reversal entries during `12:00–19:00 UTC` (NY session), while keeping trend continuation and London counter-trend reversals active.
 - **Flash-Spike Guard & Loss-Only Cooldown:** Blocks fresh entries on extreme **`TR >= 2.8× ATR`** flash-candle spikes (`ml_flash_spike_atr_mult = 2.8`) and enforces a **`30 min` Loss-Only Same-Side Cooldown** (`ml_loss_cooldown_minutes = 30`) after a losing or manual-close exit without delaying winning continuations.
 - **No Lagging M15 EMA Hard Veto (`ml_htf_ema_veto = False`):** `htf_ema_21_50_diff` remains an ML input feature, while directional structure gating is handled cleanly by the V3 SMC Gate.
 - **Tiered Regime-Gated SL Window & Time-Stop:** Standard window **`$8.50–$15.00`** (`th = 0.42` in Kill-Zone). Tighter **`$6.00–$8.49`** setups are allowed **only** when HMM regime `!= RANGING` (`VOLATILE`/`TRENDING`) **and** winning ML probability `>= th + 0.04` (`0.46`). Blocks `< $6.00` and `> $15.00`; closes un-BE'd underwater positions after **`30 min`** (`InpPreBeTimeStopMin = 30`).
-- **Variant E Split-TP + B2 Layering (`TP1Done`-Gated):** Closes `50%` at TP1 (`0.90× ATR`, `+$0.30` Break-Even lock on runner), trails the remaining `50%` runner by `1.25 × ATR` (`M5_INTRADAY`), and allows up to `4` stacked same-side layers only once existing positions have both hit TP1 (`tp1_done`) and locked Break-Even (preventing premature layering on manual early BE).
+- **Variant E Split-TP + B2 Layering (`TP1Done`-Gated):** Closes `50%` at TP1 (`0.90× ATR`, `+$0.30` Break-Even lock on runner), trails the remaining `50%` runner by `1.25 × ATR`, and allows up to `4` stacked same-side layers only once existing positions have both hit TP1 (`tp1_done`) and locked Break-Even (preventing premature layering on manual early BE).
 - **Session-Aware ML Gap Guard (`0.04` / NY `0.10`):** Requires `|P(win) - P(opp)| >= 0.04` in London & NY Late (`ml_min_prob_gap = 0.04`), tightening to **`>= 0.10`** during `12:00–17:00 UTC` (`19:00–00:00 WIB`, `ml_ny_min_prob_gap = 0.10`) to filter NY session chop while preserving high-conviction breakouts.
-- **Sleeve 2 Trend-Continuation Momentum (`S2-E` — `ml_sleeve2_enabled = True`):** When Sleeve 1 does not fire (e.g. one-way trend waterfalls blocked by `H1 P/D` or NY `0.10` gap) and no position is open, [sleeve2.py](python/src/sleeve2.py) triggers a single non-pyramiding Kill-Zone entry on a fresh **QQE MOD (`6,5,3`)** momentum flip aligned with **Supertrend (`20, hl2, 3.8`)**, **H1 trend**, M5 candle body, and light ML directional agreement (`P(win) >= 0.40`, `gap >= 0.03`), inheriting the same `$6.00–$15.00` SL bounds, flash-spike guard, `30m` loss cooldown, and Variant E exits.
+- **Sleeve 2 Trend-Continuation Momentum (`S2-E` — `ml_sleeve2_enabled = True`, `ml_sleeve2_allow_layer = True`):** When Sleeve 1 does not fire (e.g. one-way trend waterfalls blocked by `H1 P/D`, NY `0.10` gap, or NY counter-trend guard), [sleeve2.py](python/src/sleeve2.py) triggers a Kill-Zone entry on a fresh **QQE MOD (`6,5,3`)** momentum flip aligned with **Supertrend (`20, hl2, 3.8`)**, **H1 trend**, M5 candle body, and light ML directional agreement (`P(win) >= 0.40`, `gap >= 0.03`). When `ml_sleeve2_allow_layer = True`, Sleeve 2 can also add TP1+BE-gated same-side Kill-Zone layers (subject to the same 4-layer cap, H4 ranging veto, and spread guards).
 - **Dynamic Equity-Scaled Cent Lots (Option A++):** Base **`0.42–0.56`** Cent lots (`60%` SMC confluence + `40%` ML edge) multiplied by `clamp(Equity / 5000.0, 0.50, 1.50)` — auto-scaling from `0.21–0.28` in drawdown, `0.42–0.56` at `5,000 USC`, up to **`0.63–0.84`** hard cap at `7,500+ USC`, capped at **`<= 9.0%` equity risk per trade** (`InpMaxRiskPerTradePct` / `ml_max_risk_per_trade_pct`) on wide stops and displayed live on MT5 (`Scale: X.XXx`) and Telegram.
 
-| Parameter | `M5_INTRADAY` (`M5 B2` — Live) | `M15_PRECISION` (`M15 B2`) |
-|---|---|---|
-| **Trigger / HTF** | `M5` closed bars + `M15` HTF features | `M15` closed bars |
-| **SL / TP1 / Layer TP1** | `1.5× ATR` / `0.90× ATR` / `1.25× ATR` | `1.5× ATR` / `1.5× ATR` / `1.25× ATR` |
-| **Runner TP2 / Trail** | `6.0× ATR` / `1.25× ATR` (`+$0.30` BE) | `5.0× ATR` / `1.5× ATR` (`+$0.30` BE) |
-| **Max Hold (`H`)** | `24` bars (`2h`) | `16` bars (`4h`) |
-| **OOS Gate** | `PF >= 1.05`, `trades >= 12` | `PF >= 1.05`, `trades >= 12` |
+| Parameter | `INTRADAY_MODE` (`Intraday Mode` — Live) |
+|---|---|
+| **Trigger / HTF** | `M5` closed bars + `M15` HTF features + `H1`/`H4` structure |
+| **SL / TP1 / Layer TP1** | `1.5× ATR` / `0.90× ATR` / `1.25× ATR` |
+| **Runner TP2 / Trail** | `6.0× ATR` / `1.25× ATR` (`+$0.30` BE) |
+| **Max Hold (`H`)** | `24` bars (`2h`) |
+| **OOS Gate** | `PF >= 1.05`, `trades >= 12` |
 
 ---
 
@@ -134,7 +136,7 @@ With Exness MT5 open and logged in:
 *(Or run interactively in the foreground via `.\scripts\run_bot.ps1`.)*
 
 ### 5. Resume & Monitor
-- In **Telegram**: select **`[■ M5 B2]`**, verify **`KillZone: ON`**, and tap **`Auto`** (saved to `data/runtime_state.json`, so `Auto`, strategy, and Kill-Zone preferences persist across restarts).
+- In **Telegram**: verify **`[■ Intraday Mode]`**, **`KillZone: ON`**, and tap **`Auto`** (saved to `data/runtime_state.json`, so `Auto`, strategy, and Kill-Zone preferences persist across restarts).
 - On **MT5 Android**: log into the same Exness account to monitor open trades, `SL`, `BE`, and partial `TP` fills.
 
 ---
@@ -162,7 +164,7 @@ With Exness MT5 open and logged in:
 | Control / Command | Purpose |
 |---|---|
 | `Auto` / `Confirm` / `Stop` | Switch execution mode (`/mode auto\|confirm\|pause`, persisted in `runtime_state.json`) |
-| `M15 B2` / `M5 B2` | Switch active ML strategy (`M5 B2` recommended, persisted in `runtime_state.json`) |
+| `Intraday Mode` | Single active ML strategy (`INTRADAY_MODE`, persisted in `runtime_state.json`) |
 | `◈ Status` (`/status`) | Live bid/ask, balance, equity, daily PnL, and open positions |
 | `◈ SMC Chart` (`/smc`) | Rendered chart card with H4/H1/M15 structure & OB/FVG/Liquidity zones |
 | `◈ Stats` (`/stats`) | Reconciles full MT5 deal history; shows WR%, PF, realized PnL, BUY/SELL split, slippage, closed/open count |
@@ -198,7 +200,8 @@ With Exness MT5 open and logged in:
 | `ml_killzone_threshold_floor` / `cap` | `0.41` / `0.42` | [config.py](python/src/config.py) |
 | `ml_off_killzone_threshold_boost` | `+0.02` | [config.py](python/src/config.py) |
 | `ml_min_prob_gap` / `ml_ny_min_prob_gap` | `0.04` / `0.10` | [config.py](python/src/config.py) |
-| `ml_sleeve2_enabled` / `min_prob` / `min_gap` | `True` / `0.40` / `0.03` | [config.py](python/src/config.py) |
+| `ml_sleeve2_enabled` / `min_prob` / `min_gap` / `allow_layer` | `True` / `0.40` / `0.03` / `True` | [config.py](python/src/config.py) |
+| `ml_h4_ranging_veto` / `ml_block_ny_counter_trend` | `True` / `True` | [config.py](python/src/config.py) |
 
 </details>
 

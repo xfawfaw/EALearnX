@@ -155,16 +155,18 @@ def test_ml_engine_sleeve2_fires_on_ny_gap_veto_and_blocks_pyramid_and_ranging(t
         ml_sleeve2_enabled=True,
         ml_sleeve2_min_prob=0.40,
         ml_sleeve2_min_gap=0.03,
+        ml_sleeve2_allow_layer=False,
+        ml_h4_ranging_veto=False,
     )
     bundle = TrainedBundle(
-        mode="M5_INTRADAY",
+        mode="INTRADAY_MODE",
         feature_cols=list(FEATURE_COLUMNS) + ["p_trending", "p_ranging", "p_volatile"],
         regime_model=_FakeRegime("TRENDING"),
         xgb_long=_ConstProb(0.36),
         xgb_short=_ConstProb(0.43),  # gap=0.07 < NY 0.10 (S1 vetoed), but >= 0.40 & >= 0.03 (S2 passes!)
         threshold=0.41,
         metrics=MlMetricsSummary(
-            mode="M5_INTRADAY",
+            mode="INTRADAY_MODE",
             trained_at_unix=1700000000,
             oos_trades=40,
             oos_win_rate=0.65,
@@ -179,14 +181,14 @@ def test_ml_engine_sleeve2_fires_on_ny_gap_veto_and_blocks_pyramid_and_ranging(t
     bridge = Mt5Bridge(settings.bridge_dir)
     bridge.ensure_dir()
     runner = MlSignalRunner(settings, _MockFeed(), _FakeFeeds(), bridge)
-    runner._bundles["M5_INTRADAY"] = bundle
-    pred, payload, _ = asyncio.run(runner.step_live_cycle("M5_INTRADAY", "auto", now_utc=ny_time))
+    runner._bundles["INTRADAY_MODE"] = bundle
+    pred, payload, _ = asyncio.run(runner.step_live_cycle("INTRADAY_MODE", "auto", now_utc=ny_time))
     assert pred is not None and pred.smc_path == "sleeve2_momentum"
     assert payload is not None and payload.order_intent == "MARKET_SELL"
     assert payload.trade_allowed is True
     assert "S2-Mom" in payload.reason
 
-    # 2) Never pyramids onto an already-open BE-locked position
+    # 2) Never pyramids onto an already-open BE-locked position when ml_sleeve2_allow_layer=False
     (settings.bridge_dir / "ea_state.json").write_text(
         '{"updated_at_unix":1797600000,"symbol":"XAUUSDc","digits":3,"bid":3660.0,"ask":3660.2,'
         '"spread_usd":0.20,"currency":"USC","balance":3000.0,"equity":3000.0,"free_margin":3000.0,'
@@ -196,10 +198,33 @@ def test_ml_engine_sleeve2_fires_on_ny_gap_veto_and_blocks_pyramid_and_ranging(t
         encoding="utf-8",
     )
     runner2 = MlSignalRunner(settings, _MockFeed(), _FakeFeeds(), bridge)
-    runner2._bundles["M5_INTRADAY"] = bundle
-    _, payload_pyr, _ = asyncio.run(runner2.step_live_cycle("M5_INTRADAY", "auto", now_utc=ny_time))
+    runner2._bundles["INTRADAY_MODE"] = bundle
+    _, payload_pyr, _ = asyncio.run(runner2.step_live_cycle("INTRADAY_MODE", "auto", now_utc=ny_time))
     assert payload_pyr is not None and payload_pyr.trade_allowed is False
     assert "Sleeve 2 does not pyramid" in payload_pyr.reason
+
+    # 2b) When ml_sleeve2_allow_layer=True, TP1-gated same-side Kill-Zone Sleeve 2 layer IS allowed
+    settings_layer = settings.model_copy(update={"ml_sleeve2_allow_layer": True})
+    runner2_ok = MlSignalRunner(settings_layer, _MockFeed(), _FakeFeeds(), bridge)
+    runner2_ok._bundles["INTRADAY_MODE"] = bundle
+    _, payload_layer, _ = asyncio.run(runner2_ok.step_live_cycle("INTRADAY_MODE", "auto", now_utc=ny_time))
+    assert payload_layer is not None and payload_layer.trade_allowed is True
+    assert "B2-Layer" in payload_layer.reason
+
+    # 2c) Opposite-side open position still blocks Sleeve 2 layer even when allow_layer=True
+    (settings.bridge_dir / "ea_state.json").write_text(
+        '{"updated_at_unix":1797600000,"symbol":"XAUUSDc","digits":3,"bid":3660.0,"ask":3660.2,'
+        '"spread_usd":0.20,"currency":"USC","balance":3000.0,"equity":3000.0,"free_margin":3000.0,'
+        '"daily_pnl_usd":0.0,"paused":false,"daily_halt":false,"hmr_blackout":false,'
+        '"positions":[{"ticket":992,"type":"BUY","volume":0.28,"open_price":3640.0,"sl":3640.3,'
+        '"tp":3700.0,"profit":50.0,"be_applied":true,"tp1_done":true,"held":false,"comment":"LX_2"}]}',
+        encoding="utf-8",
+    )
+    runner2_opp = MlSignalRunner(settings_layer, _MockFeed(), _FakeFeeds(), bridge)
+    runner2_opp._bundles["INTRADAY_MODE"] = bundle
+    _, payload_opp, _ = asyncio.run(runner2_opp.step_live_cycle("INTRADAY_MODE", "auto", now_utc=ny_time))
+    assert payload_opp is not None and payload_opp.trade_allowed is False
+    assert "mismatch" in payload_opp.reason.lower()
 
     # 3) Enforces 30m same-side EA loss cooldown
     (settings.bridge_dir / "ea_state.json").unlink()
@@ -208,7 +233,7 @@ def test_ml_engine_sleeve2_fires_on_ny_gap_veto_and_blocks_pyramid_and_ranging(t
         deals=[EaClosedDeal(pos_id=501, side="SELL", volume=0.30, close_price=3665.0, net_pnl=-150.0, closed_at=now_unix - 300, magic=20261114)]
     )
     runner3 = MlSignalRunner(settings, cd_feed, _FakeFeeds(), bridge)
-    runner3._bundles["M5_INTRADAY"] = bundle
-    _, payload_cd, _ = asyncio.run(runner3.step_live_cycle("M5_INTRADAY", "auto", now_utc=ny_time))
+    runner3._bundles["INTRADAY_MODE"] = bundle
+    _, payload_cd, _ = asyncio.run(runner3.step_live_cycle("INTRADAY_MODE", "auto", now_utc=ny_time))
     assert payload_cd is not None and payload_cd.trade_allowed is False
     assert "Loss-only 30m same-side cooldown" in payload_cd.reason

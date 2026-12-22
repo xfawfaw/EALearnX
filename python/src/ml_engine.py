@@ -1,4 +1,4 @@
-"""Live Dual-Mode ML Inference & Exclusive Signal Runner for EA-LearningX."""
+"""Live Intraday Mode ML Inference & Exclusive Signal Runner for EA-LearningX."""
 
 from __future__ import annotations
 
@@ -67,6 +67,25 @@ class MlSignalRunner:
         self._last_emitted_bar_ts: dict[StrategyMode, int] = {}
         self._macro_cache: tuple[float, list[OhlcvBar], list[OhlcvBar]] | None = None
 
+    def _get_cached_macro_bars(self) -> tuple[list[OhlcvBar], list[OhlcvBar]]:
+        """Fetch and cache H4/D1 closed bars (900s TTL) shared across veto & shadow telemetry."""
+        now_mono = time.monotonic()
+        if self._macro_cache is not None and (now_mono - self._macro_cache[0]) < 900.0:
+            _, h4_bars, d1_bars = self._macro_cache
+            return h4_bars, d1_bars
+        h4_bars: list[OhlcvBar] = []
+        d1_bars: list[OhlcvBar] = []
+        try:
+            h4_bars = df_to_ohlcv_bars(self.mt5_feed.fetch_closed_bars("H4", 90))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("H4 macro fetch skipped: %s", exc)
+        try:
+            d1_bars = df_to_ohlcv_bars(self.mt5_feed.fetch_closed_bars("D1", 70))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("D1 macro fetch skipped: %s", exc)
+        self._macro_cache = (now_mono, h4_bars, d1_bars)
+        return h4_bars, d1_bars
+
     def _get_macro_shadow(
         self,
         close_px: float,
@@ -75,21 +94,7 @@ class MlSignalRunner:
         smc_factors: tuple[str, ...],
     ) -> tuple[str, str, float, bool, bool]:
         """Compute read-only D1/H4 macro shadow tags for journal telemetry (never alters signals)."""
-        now_mono = time.monotonic()
-        if self._macro_cache is not None and (now_mono - self._macro_cache[0]) < 900.0:
-            _, h4_bars, d1_bars = self._macro_cache
-        else:
-            h4_bars = []
-            d1_bars = []
-            try:
-                h4_bars = df_to_ohlcv_bars(self.mt5_feed.fetch_closed_bars("H4", 90))
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("H4 shadow fetch skipped: %s", exc)
-            try:
-                d1_bars = df_to_ohlcv_bars(self.mt5_feed.fetch_closed_bars("D1", 70))
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("D1 shadow fetch skipped: %s", exc)
-            self._macro_cache = (now_mono, h4_bars, d1_bars)
+        h4_bars, d1_bars = self._get_cached_macro_bars()
 
         if not h4_bars:
             return ("", "", 0.5, False, False)
@@ -139,12 +144,8 @@ class MlSignalRunner:
             raise RuntimeError(f"No trained ML bundle found for {mode}")
 
         spec = MODE_SPECS[mode]
-        if mode == "M5_INTRADAY":
-            htf_df = self.mt5_feed.fetch_closed_bars("M15", _INFERENCE_BARS)
-            df = self.mt5_feed.fetch_closed_bars("M5", _INFERENCE_BARS)
-        else:
-            htf_df = None
-            df = self.mt5_feed.fetch_closed_bars("M15", _INFERENCE_BARS)
+        htf_df = self.mt5_feed.fetch_closed_bars("M15", _INFERENCE_BARS)
+        df = self.mt5_feed.fetch_closed_bars("M5", _INFERENCE_BARS)
 
         features_df = compute_features(df, htf_df=htf_df)
         if features_df.empty:
@@ -199,7 +200,6 @@ class MlSignalRunner:
             alignment_notes.append(f"ML gap veto ({gap:.2f} < {min_gap:.2f})")
         if (
             self.settings.ml_htf_ema_veto
-            and mode == "M5_INTRADAY"
             and "htf_ema_21_50_diff" in features_df.columns
         ):
             htf_diff = float(features_df["htf_ema_21_50_diff"].iloc[-1])
@@ -210,51 +210,82 @@ class MlSignalRunner:
                 short_ok = False
                 alignment_notes.append(f"SELL vetoed by M15 HTF trend ({htf_diff:+.2f})")
 
+        h4_bars_live, _ = self._get_cached_macro_bars()
+        h4_ranging_blocked = False
+        if (
+            self.settings.ml_h4_ranging_veto
+            and len(h4_bars_live) >= 10
+            and analyze_timeframe_structure(h4_bars_live[-60:], "H4").trend == "RANGING"
+        ):
+            h4_ranging_blocked = True
+            if long_ok or short_ok:
+                alignment_notes.append("H4 Ranging chop veto (H4=RANGING)")
+            long_ok = False
+            short_ok = False
+
         smc_conf = 0.5
         smc_path = ""
         smc_h1_pd: float | None = None
         smc_factors: tuple[str, ...] = ()
         h1_df: pd.DataFrame | None = None
         h1_fetched = False
-        if self.settings.ml_smc_gate_enabled and (long_ok or short_ok):
+        if self.settings.ml_smc_gate_enabled and not h4_ranging_blocked and (long_ok or short_ok):
             try:
                 h1_df = self.mt5_feed.fetch_closed_bars("H1", 120)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("H1 fetch failed for SMC gate; using M15 fallback: %s", exc)
             h1_fetched = True
-            m15_smc_df = df if mode == "M15_PRECISION" else (htf_df if htf_df is not None else df)
-            atr_smc = (
-                max(float(features_df["atr_14"].iloc[-1]), 0.5)
-                if mode == "M15_PRECISION"
-                else None
-            )
+            m15_smc_df = htf_df if htf_df is not None else df
+            atr_smc = None
             if long_ok:
                 smc_gate = evaluate_smc_ml_gate(
                     "LONG", m15_smc_df, h1_df, prob_long, prob_short, atr_m15=atr_smc
                 )
                 if not smc_gate.allowed:
                     long_ok = False
-                smc_conf = smc_gate.confluence_score
-                smc_path = smc_gate.path
-                smc_h1_pd = smc_gate.h1_pd
-                smc_factors = smc_gate.factors
-                alignment_notes.append(smc_gate.reason)
+                    alignment_notes.append(smc_gate.reason)
+                elif (
+                    self.settings.ml_block_ny_counter_trend
+                    and smc_gate.path == "inst_counter"
+                    and 12 <= now_dt.hour < 19
+                ):
+                    long_ok = False
+                    alignment_notes.append(
+                        "SMC Veto [blocked_ny_counter]: counter-trend disabled in NY (12-19 UTC)"
+                    )
+                else:
+                    smc_conf = smc_gate.confluence_score
+                    smc_path = smc_gate.path
+                    smc_h1_pd = smc_gate.h1_pd
+                    smc_factors = smc_gate.factors
+                    alignment_notes.append(smc_gate.reason)
             elif short_ok:
                 smc_gate = evaluate_smc_ml_gate(
                     "SHORT", m15_smc_df, h1_df, prob_short, prob_long, atr_m15=atr_smc
                 )
                 if not smc_gate.allowed:
                     short_ok = False
-                smc_conf = smc_gate.confluence_score
-                smc_path = smc_gate.path
-                smc_h1_pd = smc_gate.h1_pd
-                smc_factors = smc_gate.factors
-                alignment_notes.append(smc_gate.reason)
+                    alignment_notes.append(smc_gate.reason)
+                elif (
+                    self.settings.ml_block_ny_counter_trend
+                    and smc_gate.path == "inst_counter"
+                    and 12 <= now_dt.hour < 19
+                ):
+                    short_ok = False
+                    alignment_notes.append(
+                        "SMC Veto [blocked_ny_counter]: counter-trend disabled in NY (12-19 UTC)"
+                    )
+                else:
+                    smc_conf = smc_gate.confluence_score
+                    smc_path = smc_gate.path
+                    smc_h1_pd = smc_gate.h1_pd
+                    smc_factors = smc_gate.factors
+                    alignment_notes.append(smc_gate.reason)
 
         if (
             not long_ok
             and not short_ok
-            and mode == "M5_INTRADAY"
+            and not h4_ranging_blocked
             and self.settings.ml_sleeve2_enabled
             and len(df) >= 25
             and max(prob_long, prob_short) >= float(self.settings.ml_sleeve2_min_prob)
@@ -449,10 +480,10 @@ class MlSignalRunner:
                 sig_side = "BUY" if pred.order_intent == "MARKET_BUY" else "SELL"
                 is_counter = (
                     pred.smc_path == "inst_counter"
-                    or (bool(pred.smc_path) and pred.smc_path != "inst_trend")
+                    or (bool(pred.smc_path) and pred.smc_path not in {"inst_trend", "sleeve2_momentum"})
                     or ("Counter-CT" in pred.reason)
                 )
-                if pred.smc_path == "sleeve2_momentum":
+                if pred.smc_path == "sleeve2_momentum" and not self.settings.ml_sleeve2_allow_layer:
                     blockers.append("Sleeve 2 does not pyramid on open positions")
                 elif active_side != sig_side:
                     blockers.append(
@@ -645,12 +676,19 @@ class MlSignalRunner:
 
         def _worker() -> TrainedBundle:
             m15_df = self.mt5_feed.fetch_closed_bars("M15", self.settings.ml_m15_bars)
+            m5_df = self.mt5_feed.fetch_closed_bars("M5", self.settings.ml_m5_bars)
             h1_df: pd.DataFrame | None = None
+            h4_df: pd.DataFrame | None = None
             if self.settings.ml_smc_gate_enabled:
                 try:
                     h1_df = self.mt5_feed.fetch_closed_bars("H1", 3500)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("H1 fetch failed during retrain; using M15 fallback: %s", exc)
+            if self.settings.ml_h4_ranging_veto:
+                try:
+                    h4_df = self.mt5_feed.fetch_closed_bars("H4", 1000)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("H4 fetch failed during retrain; skipping H4 veto in validation: %s", exc)
             common = {
                 "models_dir": self.settings.ml_models_dir,
                 "spread_cost_usd": self.settings.ml_spread_cost_usd,
@@ -663,6 +701,7 @@ class MlSignalRunner:
                 "tiered_sl_prob_boost": self.settings.ml_tiered_sl_prob_boost,
                 "pre_be_timestop_minutes": self.settings.ml_pre_be_timestop_minutes,
                 "h1_df": h1_df,
+                "h4_df": h4_df,
                 "smc_gate_enabled": self.settings.ml_smc_gate_enabled,
                 "use_htf_veto": self.settings.ml_htf_ema_veto,
                 "killzone_threshold_floor": self.settings.ml_killzone_threshold_floor,
@@ -676,14 +715,14 @@ class MlSignalRunner:
                 "sleeve2_enabled": self.settings.ml_sleeve2_enabled,
                 "sleeve2_min_prob": self.settings.ml_sleeve2_min_prob,
                 "sleeve2_min_gap": self.settings.ml_sleeve2_min_gap,
+                "h4_ranging_veto": self.settings.ml_h4_ranging_veto,
+                "block_ny_counter_trend": self.settings.ml_block_ny_counter_trend,
+                "sleeve2_allow_layer": self.settings.ml_sleeve2_allow_layer,
                 "b2_layering": True,
                 "cent_lot_min": self.settings.ml_cent_lot_min,
                 "cent_lot_max": self.settings.ml_cent_lot_max,
             }
-            if mode == "M5_INTRADAY":
-                m5_df = self.mt5_feed.fetch_closed_bars("M5", self.settings.ml_m5_bars)
-                return train_and_validate_mode(mode="M5_INTRADAY", df=m5_df, htf_df=m15_df, **common)
-            return train_and_validate_mode(mode="M15_PRECISION", df=m15_df, htf_df=None, **common)
+            return train_and_validate_mode(mode="INTRADAY_MODE", df=m5_df, htf_df=m15_df, **common)
 
         candidate = await asyncio.to_thread(_worker)
         # Keep active cache synchronized with disk (preserves prior verified bundle on rejection)

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 ExecutionMode = Literal["auto", "confirm", "pause"]
 Bias = Literal["BULLISH", "BEARISH", "NEUTRAL"]
 OrderIntent = Literal["NONE", "MARKET_BUY", "MARKET_SELL", "BUY_LIMIT", "SELL_LIMIT"]
-StrategyMode = Literal["M15_PRECISION", "M5_INTRADAY"]
+StrategyMode = Literal["INTRADAY_MODE"]
 RegimeLabel = Literal["TRENDING", "RANGING", "VOLATILE"]
 RemoteAction = Literal[
     "CLOSE_ALL",
