@@ -38,6 +38,7 @@ def main() -> None:
     parser.add_argument("--db", type=Path, default=Path("data/journal.db"), help="Path to journal.db")
     parser.add_argument("--models-dir", type=Path, default=Path("data/models"), help="Path to ML models dir")
     parser.add_argument("--logs-dir", type=Path, default=Path("logs"), help="Path to Python logs dir")
+    parser.add_argument("--account-id", default=None, help="Optional MT5 account ID filter (default: all accounts)")
     parser.add_argument("--save", action="store_true", help="Save report under data/weekly_audits/")
     args = parser.parse_args()
 
@@ -50,12 +51,14 @@ def main() -> None:
         models_dir=args.models_dir,
         logs_dir=args.logs_dir,
         ea_state_path=default_ea_state_path(),
+        account_id=args.account_id,
     )
     print(report)
     if args.save:
         out_dir = Path("data/weekly_audits")
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_file = out_dir / f"audit_{start_d.isoformat()}_to_{end_d.isoformat()}.md"
+        acct_suffix = f"_acct_{args.account_id.strip()}" if args.account_id and args.account_id.strip() else ""
+        out_file = out_dir / f"audit_{start_d.isoformat()}_to_{end_d.isoformat()}{acct_suffix}.md"
         out_file.write_text(report, encoding="utf-8")
         print(f"Saved audit report to {out_file}")
 

@@ -1002,6 +1002,7 @@ class TelegramController:
             ea_state_path = None
         models_dir = getattr(self.settings, "ml_models_dir", None)
         logs_dir = PROJECT_ROOT / "logs"
+        acct_id = self._resolve_account_id() or None
 
         if save_markdown:
             try:
@@ -1012,6 +1013,7 @@ class TelegramController:
                     models_dir=models_dir,
                     logs_dir=logs_dir,
                     ea_state_path=ea_state_path,
+                    account_id=acct_id,
                 )
                 out_dir = self.settings.journal_db_path.parent / "weekly_audits"
                 out_dir.mkdir(parents=True, exist_ok=True)
@@ -1030,6 +1032,7 @@ class TelegramController:
             models_dir=models_dir,
             logs_dir=logs_dir,
             ea_state_path=ea_state_path,
+            account_id=acct_id,
         )
 
     async def cmd_audit(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

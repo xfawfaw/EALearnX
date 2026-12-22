@@ -207,12 +207,14 @@ def _collect_weekly_audit_data(
     models_dir: Path | None = None,
     logs_dir: Path | None = None,
     ea_state_path: Path | None = None,
+    account_id: str | None = None,
 ) -> dict[str, Any]:
     start_ts = int(dt.datetime(start_date.year, start_date.month, start_date.day, tzinfo=dt.timezone.utc).timestamp())
     end_excl_ts = int(
         (dt.datetime(end_date.year, end_date.month, end_date.day, tzinfo=dt.timezone.utc) + dt.timedelta(days=1)).timestamp()
     )
     prior_start_ts = start_ts - 7 * 86400
+    acct_filter = account_id.strip() if account_id and account_id.strip() else ""
 
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
@@ -223,11 +225,13 @@ def _collect_weekly_audit_data(
         has_sig_id = "signal_id" in trade_cols
         has_exp_px = "expected_price" in trade_cols
         has_source = "source" in trade_cols
+        has_acct = "account_id" in trade_cols
         has_macro = "macro_h4_trend" in sig_cols
 
         select_sig_col = "t.signal_id" if has_sig_id else "'' AS signal_id"
         select_exp_col = "t.expected_price" if has_exp_px else "0.0 AS expected_price"
         select_src_col = "t.source" if has_source else "'' AS source"
+        select_acct_col = "t.account_id" if has_acct else "'' AS account_id"
         select_macro_cols = (
             "s.macro_h4_trend AS sig_macro_h4_trend, "
             "s.macro_d1_trend AS sig_macro_d1_trend, "
@@ -242,6 +246,10 @@ def _collect_weekly_audit_data(
             )
         )
         join_clause = "LEFT JOIN signals s ON t.signal_id = s.signal_id" if has_sig_id else "LEFT JOIN signals s ON 0 = 1"
+        where_extra = " AND t.account_id = ?" if (acct_filter and has_acct) else ""
+        query_params: list[Any] = [prior_start_ts, end_excl_ts]
+        if where_extra:
+            query_params.append(acct_filter)
 
         all_rows = [
             dict(r)
@@ -249,7 +257,7 @@ def _collect_weekly_audit_data(
                 f"""
                 SELECT t.ticket, t.symbol, t.side, t.volume, t.open_price, t.sl, t.tp,
                        t.opened_at, t.be_applied, t.last_profit, t.closed_at, t.status,
-                       {select_sig_col}, {select_exp_col}, {select_src_col},
+                       {select_sig_col}, {select_exp_col}, {select_src_col}, {select_acct_col},
                        s.session_name AS sig_session_name,
                        s.confidence AS sig_confidence,
                        s.validation_note AS sig_validation_note,
@@ -259,10 +267,10 @@ def _collect_weekly_audit_data(
                        {select_macro_cols}
                 FROM trades t
                 {join_clause}
-                WHERE t.opened_at >= ? AND t.opened_at < ?
+                WHERE t.opened_at >= ? AND t.opened_at < ?{where_extra}
                 ORDER BY t.opened_at ASC
                 """,
-                (prior_start_ts, end_excl_ts),
+                tuple(query_params),
             ).fetchall()
         ]
         allowed_sigs = [
@@ -349,9 +357,10 @@ def _collect_weekly_audit_data(
     week_all_sum = summarize_trades("This Week (All)", week_rows, [e["r_mult"] for e in enriched])
     week_ea_sum = summarize_trades("This Week (EA-Only)", ea_rows, [e["r_mult"] for e in enriched])
     week_manual_sum = summarize_trades("This Week (Manual)", manual_rows)
+    distinct_accounts = sorted({str(r.get("account_id") or "") for r in week_rows if r.get("account_id")})
 
     balance_info: dict[str, float] | None = None
-    if ea_state_path and ea_state_path.exists():
+    if len(distinct_accounts) <= 1 and ea_state_path and ea_state_path.exists():
         try:
             st = json.loads(ea_state_path.read_text(encoding="utf-8"))
             end_bal = float(st.get("balance", 0.0))
@@ -412,6 +421,8 @@ def _collect_weekly_audit_data(
         "balance_info": balance_info,
         "model_metrics": model_metrics,
         "log_counts": log_counts,
+        "account_id": acct_filter,
+        "distinct_accounts": distinct_accounts,
     }
 
 
@@ -422,6 +433,7 @@ def generate_weekly_report(
     models_dir: Path | None = None,
     logs_dir: Path | None = None,
     ea_state_path: Path | None = None,
+    account_id: str | None = None,
 ) -> str:
     """Generate a markdown weekly audit report from journal.db, models, and logs."""
     data = _collect_weekly_audit_data(
@@ -431,6 +443,7 @@ def generate_weekly_report(
         models_dir=models_dir,
         logs_dir=logs_dir,
         ea_state_path=ea_state_path,
+        account_id=account_id,
     )
     prior_sum: TradeSummary = data["prior_sum"]
     week_all_sum: TradeSummary = data["week_all_sum"]
@@ -442,9 +455,12 @@ def generate_weekly_report(
     balance_info: dict[str, float] | None = data["balance_info"]
     model_metrics: list[dict[str, Any]] = data["model_metrics"]
     log_counts: tuple[int, int] | None = data["log_counts"]
+    acct_id: str = data["account_id"]
+    distinct_accounts: list[str] = data["distinct_accounts"]
 
+    acct_suffix = f" [Acct #{acct_id}]" if acct_id else ""
     lines: list[str] = [
-        f"# EA-LearningX Weekly Audit ({start_date.isoformat()} to {end_date.isoformat()} UTC)",
+        f"# EA-LearningX Weekly Audit ({start_date.isoformat()} to {end_date.isoformat()} UTC){acct_suffix}",
         "",
         "## 1. Scorecard",
         "",
@@ -461,6 +477,11 @@ def generate_weekly_report(
         lines.append(
             f"\n*Account balance (est. week start -> end): `{balance_info['start_bal']:.2f}` -> `{balance_info['end_bal']:.2f} USC` "
             f"(`{balance_info['roi']:+.1f}%` ROI, peak `{balance_info['peak']:.2f} USC`, closed max DD `-{balance_info['max_dd_pct']:.1f}%` from peak).*"
+        )
+    elif len(distinct_accounts) > 1:
+        accts_str = ", ".join(f"#{a}" for a in distinct_accounts)
+        lines.append(
+            f"\n*Multi-account period ({accts_str}) — pass `--account-id <id>` for per-account balance ROI.*"
         )
 
     if manual_rows:
@@ -565,6 +586,7 @@ def format_weekly_audit_html(
     models_dir: Path | None = None,
     logs_dir: Path | None = None,
     ea_state_path: Path | None = None,
+    account_id: str | None = None,
 ) -> str:
     """Render a compact mobile-friendly Telegram HTML weekly scorecard."""
     data = _collect_weekly_audit_data(
@@ -574,6 +596,7 @@ def format_weekly_audit_html(
         models_dir=models_dir,
         logs_dir=logs_dir,
         ea_state_path=ea_state_path,
+        account_id=account_id,
     )
     prior_sum: TradeSummary = data["prior_sum"]
     ea_sum: TradeSummary = data["week_ea_sum"]
@@ -583,10 +606,12 @@ def format_weekly_audit_html(
     balance_info: dict[str, float] | None = data["balance_info"]
     model_metrics: list[dict[str, Any]] = data["model_metrics"]
     log_counts: tuple[int, int] | None = data["log_counts"]
+    acct_id: str = data["account_id"]
     ccy = html.escape(currency)
 
+    acct_tag = f" · <code>#{html.escape(acct_id)}</code>" if acct_id else ""
     lines: list[str] = [
-        f"<b>📊 WEEKLY EA AUDIT</b>  <code>{start_date.isoformat()} → {end_date.isoformat()}</code>",
+        f"<b>📊 WEEKLY EA AUDIT</b>  <code>{start_date.isoformat()} → {end_date.isoformat()}</code>{acct_tag}",
         "──────────────────",
     ]
 

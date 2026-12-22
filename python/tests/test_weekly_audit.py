@@ -349,3 +349,101 @@ def test_weekly_audit_uses_explicit_source_column_for_manual_trades(tmp_path: Pa
 
     html_msg = format_weekly_audit_html(db_path=db_path, start_date=dt.date(2026, 12, 7), end_date=dt.date(2026, 12, 12), currency="USC")
     assert "Excluded 1 manual trade(s): 0W/1L" in html_msg
+
+
+def test_weekly_audit_account_id_filter_and_multi_account_balance_guard(tmp_path: Path) -> None:
+    from python.src.weekly_audit import format_weekly_audit_html
+
+    db_path = tmp_path / "journal_multi.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE signals (
+            signal_id TEXT PRIMARY KEY,
+            created_at INTEGER NOT NULL,
+            bias TEXT NOT NULL,
+            order_intent TEXT NOT NULL,
+            trade_allowed INTEGER NOT NULL,
+            confluence_score INTEGER NOT NULL,
+            confidence REAL NOT NULL,
+            sentiment_score REAL NOT NULL,
+            session_name TEXT NOT NULL,
+            limit_price REAL NOT NULL,
+            sl_price REAL NOT NULL,
+            tp_price REAL NOT NULL,
+            validation_note TEXT NOT NULL
+        );
+        CREATE TABLE trades (
+            ticket INTEGER PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            side TEXT NOT NULL,
+            volume REAL NOT NULL,
+            open_price REAL NOT NULL,
+            sl REAL NOT NULL,
+            tp REAL NOT NULL,
+            opened_at INTEGER NOT NULL,
+            be_applied INTEGER NOT NULL DEFAULT 0,
+            last_profit REAL NOT NULL DEFAULT 0.0,
+            closed_at INTEGER,
+            status TEXT NOT NULL DEFAULT 'OPEN',
+            signal_id TEXT NOT NULL DEFAULT '',
+            expected_price REAL NOT NULL DEFAULT 0.0,
+            source TEXT NOT NULL DEFAULT 'EA',
+            account_id TEXT NOT NULL DEFAULT ''
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO signals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("sig_a1", _ts(2026, 12, 15, 15, 0), "BEARISH", "MARKET_SELL", 1, 0, 0.57, 0.0, "NY_OVERLAP_KILLZONE", 3694.0, 3704.0, 3665.0, "P(L)=0.37/P(S)=0.57"),
+    )
+    conn.execute(
+        "INSERT INTO signals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("sig_a2", _ts(2026, 12, 17, 7, 0), "BEARISH", "MARKET_SELL", 1, 0, 0.47, 0.0, "LONDON_KILLZONE", 3682.0, 3688.0, 3658.0, "P(L)=0.39/P(S)=0.47"),
+    )
+    conn.execute(
+        "INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (401, "XAUUSDc", "SELL", 0.50, 3694.0, 3704.0, 3665.0, _ts(2026, 12, 15, 15, 1), 0, -500.0, _ts(2026, 12, 15, 15, 20), "CLOSED", "sig_a1", 3694.0, "EA", "111"),
+    )
+    conn.execute(
+        "INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (402, "XAUUSDc", "SELL", 0.25, 3682.0, 3688.0, 3658.0, _ts(2026, 12, 17, 7, 1), 0, -50.0, _ts(2026, 12, 17, 7, 30), "CLOSED", "sig_a2", 3682.0, "EA", "222"),
+    )
+    conn.commit()
+    conn.close()
+
+    ea_state = tmp_path / "ea_state.json"
+    ea_state.write_text(json.dumps({"balance": 2950.0}), encoding="utf-8")
+
+    # Unfiltered multi-account -> includes both, suppresses misleading single-account balance ROI
+    md_all = generate_weekly_report(
+        db_path=db_path,
+        start_date=dt.date(2026, 12, 14),
+        end_date=dt.date(2026, 12, 19),
+        ea_state_path=ea_state,
+    )
+    assert "| This Week (EA-Only) | 2 (0/2) | 0.0% | -550.00 |" in md_all
+    assert "Multi-account period (#111, #222)" in md_all
+    assert "Account balance (est. week start -> end):" not in md_all
+
+    # Filtered to account 222 -> isolates trade #402 and computes exact ROI (3000 -> 2950)
+    md_222 = generate_weekly_report(
+        db_path=db_path,
+        start_date=dt.date(2026, 12, 14),
+        end_date=dt.date(2026, 12, 19),
+        ea_state_path=ea_state,
+        account_id="222",
+    )
+    assert "[Acct #222]" in md_222
+    assert "| This Week (EA-Only) | 1 (0/1) | 0.0% | -50.00 |" in md_222
+    assert "`3000.00` -> `2950.00 USC`" in md_222
+
+    html_222 = format_weekly_audit_html(
+        db_path=db_path,
+        start_date=dt.date(2026, 12, 14),
+        end_date=dt.date(2026, 12, 19),
+        ea_state_path=ea_state,
+        account_id="222",
+    )
+    assert "#222" in html_222
+    assert "3000.00 → 2950.00 USC" in html_222

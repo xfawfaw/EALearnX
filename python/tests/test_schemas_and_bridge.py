@@ -330,3 +330,39 @@ def test_analyst_falls_back_on_503_and_timeout() -> None:
     resp = analyst._generate_with_fallback("hello")
     assert getattr(resp, "text") == "RECOVERED"
     assert calls == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]
+
+
+def test_atomic_write_json_retries_on_windows_permission_error(tmp_path: Path, monkeypatch) -> None:
+    import os
+    from python.src.bridge import Mt5Bridge
+    from python.src.schemas import EaSignalPayload
+
+    bridge = Mt5Bridge(tmp_path / "bridge")
+    real_replace = os.replace
+    attempts = 0
+
+    def flaky_replace(src, dst):  # noqa: ANN001, ANN202
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise PermissionError("[WinError 5] Access is denied")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", flaky_replace)
+    sig = EaSignalPayload(
+        signal_id="sig_retry_1",
+        generated_at_unix=1797000000,
+        expires_at_unix=1797000300,
+        bias="NEUTRAL",
+        order_intent="NONE",
+        trade_allowed=False,
+        limit_price=0.0,
+        sl_price=0.0,
+        tp_price=0.0,
+        confidence=0.40,
+        reason="retry test",
+    )
+    out = bridge.write_signal(sig)
+    assert out.exists()
+    assert attempts == 3
+    assert list(bridge.bridge_dir.glob("*.tmp")) == []

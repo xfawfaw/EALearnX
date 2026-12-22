@@ -36,11 +36,29 @@ class Mt5Bridge:
 
     def _atomic_write_json(self, target: Path, data: dict) -> Path:
         self.ensure_dir()
-        tmp_path = target.with_suffix(".json.tmp")
+        tmp_path = target.with_name(f"{target.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
         payload = json.dumps(data, ensure_ascii=False, indent=2)
-        tmp_path.write_text(payload, encoding="utf-8")
-        os.replace(tmp_path, target)
-        return target
+        last_exc: Exception | None = None
+        try:
+            for attempt in range(5):
+                try:
+                    tmp_path.write_text(payload, encoding="utf-8")
+                    os.replace(tmp_path, target)
+                    return target
+                except (PermissionError, OSError) as exc:
+                    last_exc = exc
+                    if attempt < 4:
+                        time.sleep(0.05 * (attempt + 1))
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+        logger.warning("Failed writing %s after retries: %s", target.name, last_exc)
+        if last_exc is not None:
+            raise last_exc
+        raise OSError(f"Failed writing {target.name}")
 
     def _read_json(self, path: Path) -> dict | None:
         if not path.exists():
