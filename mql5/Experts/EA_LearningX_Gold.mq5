@@ -30,11 +30,11 @@ input group "=== Risk & Exness Safety ==="
 input ENUM_LOT_MODE InpLotMode            = LOT_DYNAMIC_RISK; // Lot Sizing Mode
 input double        InpFixedLot           = 0.05;             // Starter Fixed Lot (used when LOT_FIXED)
 input double        InpRiskPercent        = 8.0;              // Risk per trade (% of equity fallback when lot_scale unset)
-input double        InpMaxLotSize         = 0.84;             // Hard max lot cap (0.56 * 1.50x max equity scale)
+input double        InpMaxLotSize         = 0.72;             // Hard max lot cap (0.48 * 1.50x max equity scale)
 input double        InpMaxSpreadUSD       = 0.60;             // Max allowed spread in USD (e.g. 0.60 = 60 cents)
 input double        InpMaxDailyLossPct    = 15.0;             // Daily max REALIZED balance loss halt (% of day start)
 input double        InpEmergencyFloatLossPct = 20.0;          // Emergency FLOATING equity loss halt (% of day start; 0=off)
-input double        InpMaxRiskPerTradePct = 9.0;              // Hard max risk per trade (% equity, 0=off; caps wide-SL tail)
+input double        InpMaxRiskPerTradePct = 12.0;             // Hard max risk per trade (% equity, 0=off; caps wide-SL tail)
 input double        InpPeakGivebackHaltPct = 15.0;            // Intraday realized peak-balance trailing halt (% drop from day peak; 0=off)
 input double        InpMaxEntryDriftUSD     = 1.50;           // Max allowed price drift from signal entry on market orders (USD, 0=off)
 input int           InpFridayFlattenHourUTC = 20;             // Friday pre-close auto-flatten UTC hour (<0=off; 20:30 UTC = 03:30 WIB Sat)
@@ -45,11 +45,11 @@ input bool          InpCloseOnOppositeBias= false;            // Close open trad
 
 input group "=== Variant E: Split TP1/TP2 + Post-TP1 Runner Trail ==="
 input bool   InpUsePartialTP        = true;          // Enable 50% partial close at TP1 + BE + breathing ATR runner trail
-input double InpMinSplitLot         = 0.42;          // Base min Cent lot at InpLotScaleBaseEq (scales 0.42-0.56)
-input double InpBaseLotMax          = 0.56;          // Base max Cent lot at InpLotScaleBaseEq (before equity mult)
-input double InpLotScaleBaseEq      = 5000.0;        // Equity anchor for dynamic lot scaling (0=disabled)
-input double InpLotScaleMinMult     = 0.50;          // Drawdown lot scale floor (0.50x -> 0.21-0.28)
-input double InpLotScaleMaxMult     = 1.50;          // Growth lot scale cap (1.50x -> 0.63-0.84)
+input double InpMinSplitLot         = 0.38;          // Base min Cent lot at InpLotScaleBaseEq (scales 0.38-0.48)
+input double InpBaseLotMax          = 0.48;          // Base max Cent lot at InpLotScaleBaseEq (before equity mult)
+input double InpLotScaleBaseEq      = 3000.0;        // Equity anchor for dynamic lot scaling (0=disabled)
+input double InpLotScaleMinMult     = 0.50;          // Drawdown lot scale floor (0.50x -> 0.19-0.24)
+input double InpLotScaleMaxMult     = 1.50;          // Growth lot scale cap (1.50x -> 0.57-0.72)
 input double InpPostTP1_BE_USD      = 0.30;          // BE profit lock buffer (+USD) immediately after TP1 hits
 input double InpRunnerTrailStepUSD  = 0.25;          // Min SL ratchet step while trailing runner after TP1 (USD)
 input int    InpPreBeTimeStopMin    = 30;            // Pre-BE adverse time-stop in minutes (0=off; cuts underwater pre-TP1 trades)

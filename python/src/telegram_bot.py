@@ -1675,7 +1675,11 @@ class TelegramController:
         self.journal.record_ml_signal(pred, sig, evaluate_session().session_name)
         market = self.bridge.read_market_context()
         ea_state = self.bridge.read_ea_state()
-        est_lot, eq_mult = self.settings.estimate_scaled_lot(sig.lot_scale, ea_state.equity if ea_state else None)
+        est_lot, eq_mult = self.settings.estimate_scaled_lot(
+            sig.lot_scale,
+            ea_state.equity if ea_state else None,
+            sl_dist_usd=(abs(pred.entry_price - sig.sl_price) if sig.sl_price > 0 else None),
+        )
         if sig.trade_allowed:
             side_dot = "▲ BUY" if sig.order_intent == "MARKET_BUY" else "▼ SELL"
             sl_d = abs(pred.entry_price - sig.sl_price) if sig.sl_price > 0 else 0.0
