@@ -541,6 +541,7 @@ def generate_model_a_sweep_mss_ifvg(
     df: pd.DataFrame,
     tf: str,
     rr: float = 1.5,
+    end_offset: int = 2,
 ) -> list[SignalCandidate]:
     """Model A: Causal ERL Sweep -> Displacement MSS or IFVG -> Passive Limit Retest at 50% FVG/IFVG."""
     ttl = 5 if tf == "M1" else 3
@@ -579,7 +580,7 @@ def generate_model_a_sweep_mss_ifvg(
     n = len(df)
     min_fvg_usd = 0.25 if tf == "M1" else 0.40
 
-    for i in range(5, n - 2):
+    for i in range(5, n - end_offset):
         atr = max(atrs[i], 0.5)
         min_sl, max_sl = _sl_bounds(tf, atr)
         c_open, c_high, c_low, c_close = opens[i], highs[i], lows[i], closes[i]
