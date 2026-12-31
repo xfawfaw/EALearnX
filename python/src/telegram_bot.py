@@ -2195,11 +2195,13 @@ class TelegramController:
                 self.scheduled_ml_retrain_job,
                 time=dt_time(hour=self.settings.ml_retrain_hour_utc, minute=0, tzinfo=timezone.utc),
                 days=(1, 2, 3, 4, 5),
+                job_kwargs={"misfire_grace_time": 14400, "coalesce": True},
             )
             if self.settings.weekly_audit_enabled:
                 app.job_queue.run_daily(
                     self.scheduled_weekly_audit_job,
                     time=dt_time(hour=self.settings.weekly_audit_hour_utc, minute=0, tzinfo=timezone.utc),
                     days=(6,),
+                    job_kwargs={"misfire_grace_time": 14400, "coalesce": True},
                 )
         return app

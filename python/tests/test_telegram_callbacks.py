@@ -801,6 +801,8 @@ def test_build_application_schedules_retrain_weekdays_only(tmp_path) -> None:
     # In APScheduler CronTrigger, days=(1,2,3,4,5) maps to mon,tue,wed,thu,fri
     trigger_str = str(retrain_jobs[0].job.trigger)
     assert "mon,tue,wed,thu,fri" in trigger_str
+    assert retrain_jobs[0].job.misfire_grace_time == 14400
+    assert retrain_jobs[0].job.coalesce is True
 
 
 def _make_ea_state(
@@ -998,6 +1000,8 @@ def test_build_application_schedules_saturday_weekly_audit_job(tmp_path) -> None
     trigger_str = str(audit_jobs[0].job.trigger)
     assert "day_of_week='sat'" in trigger_str
     assert "hour='2'" in trigger_str
+    assert audit_jobs[0].job.misfire_grace_time == 14400
+    assert audit_jobs[0].job.coalesce is True
 
 
 def test_scheduled_weekly_audit_job_broadcasts_and_saves_markdown(tmp_path) -> None:
